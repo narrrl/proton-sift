@@ -8,6 +8,9 @@ This is an unofficial app. It is not made or endorsed by Proton.
 
 > **Status:** early development, without a release so far. Try it on files you can spare first.
 
+| ![The space map](images/screenshots/folder.png) | ![Big chunks](images/screenshots/chunks.png) |
+|---|---|
+
 ## What it does
 
 - **Space map:** every folder as an area as big as what it holds. Create, rename and move folders on it.
