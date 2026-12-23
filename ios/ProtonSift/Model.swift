@@ -64,6 +64,10 @@ final class SiftModel {
             return (sift, try sift.status())
         } then: { (started: (Sift, Status)) in
             self.sift = started.0
+            #if DEBUG
+            // What the launch check in scripts/mobile.sh waits for.
+            FileHandle.standardError.write(Data("Sift started\n".utf8))
+            #endif
             switch started.1 {
             case .signedOut: self.screen = .signIn(.done)
             case .locked:

@@ -39,23 +39,28 @@ case "${1:-bindings}" in
   android-release)
     android_libs
     "${GRADLE:-gradle8}" -p android --no-daemon --no-configuration-cache assembleRelease ;;
-  # The simulator runs what the Mac itself runs.
+  # The simulator runs what the Mac itself runs. "-" signs without an account:
+  # an app without any signature may not use the keychain.
   ios)
     if [ "$(uname -m)" = arm64 ]; then sim=aarch64-apple-ios-sim arch=arm64; else sim=x86_64-apple-ios arch=x86_64; fi
     ios_project aarch64-apple-ios "$sim"
     xcodebuild -project ios/ProtonSift.xcodeproj -scheme ProtonSift -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
-      -derivedDataPath ios/build/DerivedData ARCHS="$arch" CODE_SIGNING_ALLOWED=NO build ;;
-  # Start the build of `ios` in a simulator and fail if it does not stay up.
+      -derivedDataPath ios/build/DerivedData ARCHS="$arch" CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- build ;;
+  # Start the build of `ios` in a simulator. Fail if it does not stay up, or
+  # does not get as far as asking the keychain for a session.
   ios-launch)
     device="$(xcrun simctl list devices available | sed -nE 's/^ +iPhone.*\(([0-9A-F-]{36})\).*/\1/p' | head -n1)"
     [ -n "$device" ] || { echo "No iPhone simulator is installed" >&2; exit 1; }
     xcrun simctl bootstatus "$device" -b >/dev/null
     xcrun simctl install "$device" ios/build/DerivedData/Build/Products/Debug-iphonesimulator/ProtonSift.app
-    pid="$(xcrun simctl launch "$device" io.narl.protonsift | sed 's/.*: //')"
-    sleep 20
     mkdir -p dist
+    said="$PWD/dist/ios-launch.txt"
+    rm -f "$said"
+    pid="$(xcrun simctl launch --stderr="$said" "$device" io.narl.protonsift | sed 's/.*: //')"
+    sleep 20
     xcrun simctl io "$device" screenshot dist/ios-launch.png
-    kill -0 "$pid" || { echo "The app stopped after its start" >&2; exit 1; } ;;
+    kill -0 "$pid" || { echo "The app stopped after its start" >&2; exit 1; }
+    grep -q "Sift started" "$said" || { echo "The app did not get past its start" >&2; cat "$said" >&2; exit 1; } ;;
   # Unsigned: SideStore and AltStore re-sign it with the viewer's own Apple ID.
   ipa)
     ios_project aarch64-apple-ios
