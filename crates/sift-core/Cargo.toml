@@ -1,0 +1,15 @@
+[package]
+name = "sift-core"
+description = "The index of a Drive and what can be read from it. No network, no storage."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+zeroize.workspace = true
+
+[lints]
+workspace = true

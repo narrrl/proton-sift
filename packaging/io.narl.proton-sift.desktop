@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Proton Sift
+Comment=See what fills your Proton Drive
+Exec=proton-sift
+Icon=io.narl.proton-sift
+Terminal=false
+Categories=Utility;FileTools;
+StartupWMClass=io.narl.proton-sift

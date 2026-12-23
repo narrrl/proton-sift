@@ -1,0 +1,90 @@
+name: Check
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.96'
+          components: clippy, rustfmt
+      # The keyring backend links libdbus.
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
+      - uses: Swatinem/rust-cache@v2.9.1
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.96'
+          targets: aarch64-linux-android, x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2.9.1
+        with:
+          key: android
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.8'
+      # The action's default package list includes "tools", which the SDK
+      # repository no longer offers, so name the packages explicitly.
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools ndk;30.0.16248370 build-tools;37.0.0 platforms;android-36
+          log-accepted-android-sdk-licenses: false
+      - run: |
+          cargo ndk --version 2>/dev/null | grep -Fxq 'cargo-ndk 4.1.2' ||
+            cargo install cargo-ndk --version 4.1.2 --locked
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/30.0.16248370"
+          GRADLE=gradle scripts/mobile.sh android
+          gradle -p android --no-daemon testDebugUnitTest
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android-debug-build
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+
+  ios:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.96'
+          targets: aarch64-apple-ios, aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2.9.1
+        with:
+          key: ios
+      - run: |
+          command -v xcodegen || brew install xcodegen
+          scripts/mobile.sh ios
+          scripts/mobile.sh ios-launch
+          scripts/mobile.sh ipa
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ios-test-build
+          path: |
+            dist/*.ipa
+            dist/ios-launch.png
+          if-no-files-found: error
+          retention-days: 14

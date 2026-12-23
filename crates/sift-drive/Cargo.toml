@@ -1,0 +1,35 @@
+[package]
+name = "sift-drive"
+description = "Sign-in, scanning, the encrypted snapshot and cleanup for Proton Sift."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+sift-core.workspace = true
+proton-sdk.workspace = true
+proton-drive-rs.workspace = true
+proton-drive-tree-rs.workspace = true
+proton-auth-rs = { workspace = true, features = ["session"] }
+proton-base-rs.workspace = true
+aes-gcm = { version = "0.11", features = ["zeroize"] }
+async-trait = "0.1"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+getrandom = "0.4"
+hex = "0.4"
+postcard = { version = "1", default-features = false, features = ["use-std"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

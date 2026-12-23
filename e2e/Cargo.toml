@@ -1,0 +1,26 @@
+# Tests against a real server: a local Axion, which speaks Proton's API and is
+# driven by the same SDK. Not a workspace member, because it needs the Axion
+# repository next to this one:
+#   cd e2e && cargo test
+[workspace]
+
+[package]
+name = "sift-e2e"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+
+[dev-dependencies]
+sift-core = { path = "../crates/sift-core" }
+sift-drive = { path = "../crates/sift-drive" }
+# `axion` itself once its main branch is on SDK 0.18.
+psh-conformance = { path = "../../wt-0.18/axion/crates/psh-conformance" }
+proton-drive-rs = "0.18"
+proton-sdk = "0.18"
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+
+[profile.dev.package."*"]
+opt-level = 2

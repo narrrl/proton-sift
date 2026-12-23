@@ -1,0 +1,4 @@
+# The SDK's futures are too large for a test thread's 2 MB in debug builds. The
+# apps run them on threads of this size too.
+[env]
+RUST_MIN_STACK = "16777216"

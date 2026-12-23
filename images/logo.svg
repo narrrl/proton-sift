@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" data-app="sift" role="img" aria-label="Proton Sift">
+<defs>
+  <linearGradient id="face" x1="36" y1="220" x2="220" y2="36" gradientUnits="userSpaceOnUse">
+    <stop stop-color="#6240DA"/><stop offset=".52" stop-color="#8056EF"/><stop offset="1" stop-color="#D58BDF"/>
+  </linearGradient>
+</defs>
+<g id="mark">
+<rect x="24" y="24" width="208" height="208" rx="52" fill="url(#face)"/>
+<rect x="64" y="72" width="128" height="24" rx="12" fill="#F1E8FF"/>
+<rect x="84" y="116" width="88" height="24" rx="12" fill="#F1E8FF" opacity=".82"/>
+<rect x="110" y="160" width="36" height="24" rx="12" fill="#F2C9AA"/>
+</g>
+</svg>

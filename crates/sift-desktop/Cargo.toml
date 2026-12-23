@@ -1,0 +1,32 @@
+[package]
+name = "sift-desktop"
+description = "Proton Sift for Linux and Windows"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "proton-sift"
+path = "src/main.rs"
+
+[dependencies]
+sift-core.workspace = true
+sift-drive.workspace = true
+directories = "6"
+iced = { version = "=0.14.0", features = ["svg", "tokio", "advanced", "canvas"] }
+proton-auth-rs = { workspace = true, features = ["browser-captcha", "device-auth", "keyring"] }
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "std"] }
+zeroize.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["process"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+raw-window-handle = "0.6"
+
+[lints]
+workspace = true

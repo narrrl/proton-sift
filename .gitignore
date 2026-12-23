@@ -1,0 +1,10 @@
+/target/
+/e2e/target/
+android/.gradle/
+android/.kotlin/
+android/local.properties
+android/**/build/
+ios/build/
+ios/*.xcodeproj/
+ios/ProtonSift/Info.plist
+dist/

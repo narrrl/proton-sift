@@ -1,0 +1,5 @@
+[bindings.kotlin]
+disable_java_cleaner = true
+
+[bindings.swift]
+module_name = "SiftBridge"

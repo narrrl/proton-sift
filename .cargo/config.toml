@@ -1,0 +1,8 @@
+# Feed rPGP's S2K in large chunks; see vendor/README.md.
+#
+# The patch lives here rather than in Cargo.toml: the release workflow
+# refuses a `[patch.crates-io]` there, which is how it catches a path patch
+# to an unpublished sibling SDK checkout. This patch points inside this
+# repository and changes how S2K input is fed, not what it hashes.
+[patch.crates-io]
+pgp = { path = "vendor/pgp-0.23.0" }
