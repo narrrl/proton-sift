@@ -95,6 +95,7 @@ fn explain(api: &ProtonApiError) -> String {
     let advice = match api.code {
         ResponseCode::TooManyRequests => "Too many requests. Wait a few minutes.",
         _ if api.http_status == 429 => "Too many requests. Wait a few minutes.",
+        ResponseCode::AlreadyExists => "That name is already taken there.",
         ResponseCode::InvalidApp | ResponseCode::OutdatedApp => {
             "Proton no longer accepts this version. Check for an app update."
         }

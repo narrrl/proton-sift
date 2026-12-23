@@ -3,6 +3,7 @@
 //! [`Engine`] is the one object an app holds. It reads metadata only: no file
 //! content and no thumbnail is ever downloaded.
 
+mod act;
 mod engine;
 mod error;
 mod scan;

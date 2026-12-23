@@ -5,6 +5,9 @@ use crate::{Entry, Id, Index, RootKind};
 
 /// Smaller files take long to compare and free little.
 const LEAST: u64 = 1 << 20;
+/// Files from this size on are worth a look for older versions, which only the
+/// details give away.
+const VERSIONS: u64 = 50 << 20;
 
 /// One of several files with the same content.
 #[derive(Clone)]
@@ -14,6 +17,10 @@ pub struct FileCopy {
     /// The folders it is in, from its root down.
     pub place: String,
     pub modified: i64,
+    /// Whether to offer it for the trash without being asked. Never the first
+    /// copy, nothing shared, and only from My files: a computer may delete its
+    /// own file along with it, and a photo belongs to albums.
+    pub suggested: bool,
 }
 
 /// Files with the same content. The first copy is the one to keep.
@@ -61,10 +68,7 @@ impl DuplicatesPage {
             text += &format!(" These are the largest {}.", self.sets.len());
         }
         if self.unread > 0 {
-            text += &format!(
-                " {} of similar size still to compare.",
-                count(self.unread, "file", "files")
-            );
+            text += &format!(" {} still to check.", count(self.unread, "file", "files"));
         }
         text
     }
@@ -82,9 +86,9 @@ struct Rank {
 }
 
 impl Index {
-    /// The files whose details must be read before duplicates can be found,
-    /// largest first. A file that no other comes close to in size cannot have a
-    /// duplicate, so its details are not needed.
+    /// The files whose details must be read before duplicates and older
+    /// versions can be found, largest first. A smaller file that no other comes
+    /// close to in size cannot have a duplicate, so its details are not needed.
     pub fn to_compare(&self) -> Vec<Id> {
         let mut sizes: Vec<(u64, u64, &Entry)> = self
             .comparable()
@@ -100,7 +104,7 @@ impl Index {
             let before = n > 0 && reach >= *least;
             let after = sizes.get(n + 1).is_some_and(|next| next.0 <= *most);
             let detailed = entry.file().is_some_and(|file| file.detailed);
-            if !detailed && (before || after) {
+            if !detailed && (before || after || *most >= VERSIONS) {
                 wanted.push(entry);
             }
             reach = reach.max(*most);
@@ -154,10 +158,8 @@ impl Index {
             .map(|entry| {
                 let mut trail = self.trail(&entry.id);
                 trail.pop();
-                let on_computer = trail
-                    .first()
-                    .and_then(|(id, _)| self.roots().iter().find(|root| root.id == *id))
-                    .is_some_and(|root| matches!(root.kind, RootKind::Computer { .. }));
+                let root = self.root_of(&entry.id).map(|root| &root.kind);
+                let on_computer = matches!(root, Some(RootKind::Computer { .. }));
                 let folders: Vec<String> = trail.into_iter().map(|(_, name)| name).collect();
                 let rank = Rank {
                     not_shared: !entry.shared,
@@ -174,11 +176,13 @@ impl Index {
                     name: entry.name.clone(),
                     place: self.place(&entry.id),
                     modified: entry.modified,
+                    suggested: !entry.shared && root == Some(&RootKind::MyFiles),
                 };
                 (rank, copy, entry.file().map_or(0, |file| file.stored))
             })
             .collect();
         ranked.sort_by(|a, b| (&a.0, &a.1.id).cmp(&(&b.0, &b.1.id)));
+        ranked[0].1.suggested = false;
         let (first, second) = (&ranked[0].0, &ranked[1].0);
         let keep = if first.not_shared != second.not_shared {
             "It is shared."
@@ -295,6 +299,7 @@ mod tests {
     fn only_files_close_in_size_are_compared() {
         let mut index = drive();
         for (id, parent, size) in [
+            ("lone", "top", 40 * MB),
             ("alone", "top", 900 * MB),
             ("a", "top", 50 * MB),
             ("b", "pc", 50 * MB + 700),
@@ -306,12 +311,12 @@ mod tests {
             index.insert(file(id, parent, size));
         }
         let ids: Vec<_> = index.to_compare().iter().map(ToString::to_string).collect();
-        assert_eq!(ids, ["b", "a"]);
+        assert_eq!(ids, ["alone", "c", "b", "a"]);
 
         index.insert(known("a", "top", 50 * MB - 400, "aa"));
-        assert_eq!(index.to_compare().len(), 1);
+        assert_eq!(index.to_compare().len(), 3);
         index.insert(known("b", "pc", 50 * MB - 400, "aa"));
-        assert!(index.to_compare().is_empty());
+        assert_eq!(index.to_compare().len(), 2);
         assert_eq!(index.duplicates().len(), 1);
     }
 
@@ -319,9 +324,9 @@ mod tests {
     fn a_near_miss_reaches_across_a_shorter_neighbour() {
         let mut index = drive();
         // The first guess spans both exact sizes; the second lies in between.
-        index.insert(file("wide", "top", 100 * MB));
-        index.insert(known("x", "top", 100 * MB - 200_000, "x"));
-        index.insert(known("y", "top", 100 * MB - 10, "y"));
+        index.insert(file("wide", "top", 40 * MB));
+        index.insert(known("x", "top", 40 * MB - 200_000, "x"));
+        index.insert(known("y", "top", 40 * MB - 10, "y"));
         assert_eq!(index.to_compare().len(), 1);
     }
 
@@ -355,6 +360,7 @@ mod tests {
         assert_eq!(&*found.copies[0].id, "1");
         assert_eq!(found.keep, "It is shared.");
         assert_eq!(found.copies[1].place, "My files");
+        assert!(found.copies[1].suggested && !found.copies[0].suggested);
     }
 
     #[test]
