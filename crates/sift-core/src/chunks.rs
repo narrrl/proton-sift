@@ -49,7 +49,29 @@ const STALE: i64 = 180 * DAY;
 /// A fresh installer is probably still in use.
 const FRESH: i64 = 30 * DAY;
 
+/// What can be done about a chunk right from the list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Offer {
+    /// Move it to the trash.
+    Trash,
+    /// Delete the older versions.
+    Versions,
+    /// Go through the trash.
+    OpenTrash,
+    /// Nothing without a look inside first.
+    Look,
+}
+
 impl Reason {
+    pub fn offer(self) -> Offer {
+        match self {
+            Self::Trash => Offer::OpenTrash,
+            Self::Rebuildable | Self::Unpacked | Self::Installer | Self::Untouched => Offer::Trash,
+            Self::OldVersions => Offer::Versions,
+            Self::StaleComputer | Self::HeavyFolder => Offer::Look,
+        }
+    }
+
     /// How likely it is that the bytes can go, in percent.
     fn sureness(self) -> u64 {
         match self {

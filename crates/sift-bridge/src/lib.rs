@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use sift_core::{Platform, RootKind, human_bytes};
+use sift_core::{Id, Offer, Platform, RootKind, human_bytes};
 use sift_drive::{Engine, Progress, Secret, proton_auth_rs};
 use zeroize::Zeroizing;
 
@@ -161,8 +161,10 @@ pub struct Crumb {
 /// A tile of the space map, in the units the map was asked for.
 #[derive(Clone, uniffi::Record)]
 pub struct MapTile {
-    /// Set for a folder, which can be entered.
-    pub folder: Option<String>,
+    /// `None` for the many small ones shown as one.
+    pub id: Option<String>,
+    /// A folder can be entered.
+    pub folder: bool,
     pub name: String,
     pub size: String,
     pub x: f32,
@@ -179,6 +181,16 @@ pub struct BigChunk {
     pub size: String,
     pub why: String,
     pub folder: bool,
+    pub offer: ChunkOffer,
+}
+
+/// What can be done about a chunk right from the list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ChunkOffer {
+    Trash,
+    Versions,
+    OpenTrash,
+    Look,
 }
 
 #[derive(Clone, uniffi::Record)]
@@ -187,6 +199,9 @@ pub struct DuplicateCopy {
     pub name: String,
     /// The folders it is in.
     pub place: String,
+    /// Whether it is ticked for the trash without being asked. Never all of
+    /// a set.
+    pub suggested: bool,
 }
 
 /// Files with the same content. The first copy is the one to keep.
@@ -204,6 +219,136 @@ pub struct Duplicates {
     pub summary: String,
     /// Whether [`Sift::compare`] has something to read.
     pub unread: bool,
+}
+
+/// A change to the Drive.
+#[derive(Clone, uniffi::Enum)]
+pub enum Action {
+    Trash {
+        ids: Vec<String>,
+    },
+    /// One copy of each set stays, whatever is asked.
+    TrashCopies {
+        ids: Vec<String>,
+    },
+    Restore {
+        ids: Vec<String>,
+    },
+    Delete {
+        ids: Vec<String>,
+    },
+    DeleteVersions {
+        file: String,
+        versions: Vec<String>,
+        bytes: u64,
+    },
+    RemoveComputer {
+        id: String,
+    },
+    Rename {
+        id: String,
+        name: String,
+    },
+    CreateFolder {
+        parent: String,
+        name: String,
+    },
+    Move {
+        id: String,
+        to: String,
+    },
+}
+
+fn ids(ids: Vec<String>) -> Vec<Id> {
+    ids.into_iter().map(Id::from).collect()
+}
+
+impl From<Action> for sift_core::Action {
+    fn from(action: Action) -> Self {
+        match action {
+            Action::Trash { ids: all } => Self::Trash(ids(all)),
+            Action::TrashCopies { ids: all } => Self::TrashCopies(ids(all)),
+            Action::Restore { ids: all } => Self::Restore(ids(all)),
+            Action::Delete { ids: all } => Self::Delete(ids(all)),
+            Action::DeleteVersions {
+                file,
+                versions,
+                bytes,
+            } => Self::DeleteVersions {
+                file: file.into(),
+                versions,
+                bytes,
+            },
+            Action::RemoveComputer { id } => Self::RemoveComputer(id.into()),
+            Action::Rename { id, name } => Self::Rename {
+                id: id.into(),
+                name,
+            },
+            Action::CreateFolder { parent, name } => Self::CreateFolder {
+                parent: parent.into(),
+                name,
+            },
+            Action::Move { id, to } => Self::Move {
+                id: id.into(),
+                to: to.into(),
+            },
+        }
+    }
+}
+
+/// The question before an action.
+#[derive(Clone, uniffi::Record)]
+pub struct Question {
+    pub title: String,
+    pub text: String,
+    pub confirm: String,
+    /// Nothing brings it back.
+    pub permanent: bool,
+}
+
+/// What an action did.
+#[derive(Clone, uniffi::Record)]
+pub struct Outcome {
+    pub said: String,
+    /// What an undo restores. Empty when there is none.
+    pub undo: Vec<String>,
+}
+
+/// One file or folder and what can be done with it.
+#[derive(Clone, uniffi::Record)]
+pub struct Item {
+    pub id: String,
+    pub name: String,
+    pub detail: String,
+    pub folder: bool,
+    pub computer: bool,
+    pub can_trash: bool,
+    pub can_change: bool,
+    pub can_hold: bool,
+}
+
+#[derive(Clone, uniffi::Record)]
+pub struct TrashedItem {
+    pub id: String,
+    pub name: String,
+    pub size: String,
+    /// Seconds since the epoch, or 0 when Proton did not say.
+    pub since: i64,
+}
+
+#[derive(Clone, uniffi::Record)]
+pub struct TrashPage {
+    pub items: Vec<TrashedItem>,
+    pub summary: String,
+    /// Everything in the trash, also what is not listed.
+    pub all: Vec<String>,
+}
+
+#[derive(Clone, uniffi::Record)]
+pub struct EmptyFolders {
+    pub ids: Vec<String>,
+    /// Where the first ones are.
+    pub examples: Vec<String>,
 }
 
 fn share(part: u64, whole: u64) -> f32 {
@@ -367,6 +512,97 @@ impl Sift {
         self.run(self.engine.compare(|now| tell(&*listener, now)))
     }
 
+    /// What to ask before an action. `None` when it can simply be done.
+    pub fn question(&self, action: Action) -> Option<Question> {
+        let index = self.engine.index().ok().flatten()?;
+        let asked = index.question(&action.into())?;
+        Some(Question {
+            title: asked.title,
+            text: asked.text,
+            confirm: asked.confirm.into(),
+            permanent: asked.permanent,
+        })
+    }
+
+    /// Change the Drive. Leaves alone what is no longer as the app shows it.
+    pub fn act(&self, action: Action, listener: Box<dyn ScanListener>) -> Result<Outcome> {
+        let action = action.into();
+        let outcome = self.run(self.engine.act(&action, |now| tell(&*listener, now)))?;
+        Ok(Outcome {
+            said: action.said(&outcome),
+            undo: if action.can_undo() {
+                outcome.done.iter().map(ToString::to_string).collect()
+            } else {
+                Vec::new()
+            },
+        })
+    }
+
+    /// The action that deletes the older versions of a file, for
+    /// [`Sift::question`] and [`Sift::act`]. `None` when it has none.
+    pub fn find_versions(&self, file: String) -> Result<Option<Action>> {
+        let found = self.run(self.engine.versions(&file))?;
+        Ok((!found.ids.is_empty()).then_some(Action::DeleteVersions {
+            file,
+            versions: found.ids,
+            bytes: found.bytes,
+        }))
+    }
+
+    pub fn item(&self, id: String) -> Option<Item> {
+        let index = self.engine.index().ok().flatten()?;
+        let item = index.item(&id)?;
+        Some(Item {
+            folder: index.get(&id).is_some_and(|entry| entry.is_folder()),
+            id,
+            name: item.name,
+            detail: item.detail,
+            computer: item.computer,
+            can_trash: item.can_trash,
+            can_change: item.can_change,
+            can_hold: item.can_hold,
+        })
+    }
+
+    pub fn can_move(&self, id: String, to: String) -> bool {
+        let index = self.engine.index().ok().flatten();
+        index.is_some_and(|index| index.can_move(&id, &to))
+    }
+
+    /// `None` before the first scan.
+    pub fn trash(&self) -> Result<Option<TrashPage>> {
+        Ok(self.engine.index()?.map(|index| {
+            let page = index.trash_page(MOST_SETS);
+            TrashPage {
+                summary: page.summary(),
+                all: index.all_trash().iter().map(ToString::to_string).collect(),
+                items: page
+                    .items
+                    .into_iter()
+                    .map(|item| TrashedItem {
+                        id: item.id.to_string(),
+                        name: item.name,
+                        size: human_bytes(item.bytes),
+                        since: item.since.unwrap_or(0),
+                    })
+                    .collect(),
+            }
+        }))
+    }
+
+    pub fn empty_folders(&self) -> EmptyFolders {
+        let index = self.engine.index().ok().flatten().unwrap_or_default();
+        let found = index.empty_folders();
+        EmptyFolders {
+            examples: found
+                .iter()
+                .take(8)
+                .map(|id| format!("{} › {}", index.place(id), index.name_of(id)))
+                .collect(),
+            ids: found.iter().map(ToString::to_string).collect(),
+        }
+    }
+
     /// `None` before the first scan.
     pub fn duplicates(&self) -> Result<Option<Duplicates>> {
         let Some(index) = self.engine.index()? else {
@@ -389,6 +625,7 @@ impl Sift {
                             id: copy.id.to_string(),
                             name: copy.name,
                             place: copy.place,
+                            suggested: copy.suggested,
                         })
                         .collect(),
                 })
@@ -415,7 +652,8 @@ impl Sift {
             .map(folder.as_deref(), width, height)
             .into_iter()
             .map(|tile| MapTile {
-                folder: tile.id.filter(|_| tile.folder).map(|id| id.to_string()),
+                folder: tile.folder,
+                id: tile.id.map(|id| id.to_string()),
                 size: human_bytes(tile.bytes),
                 name: tile.name,
                 x: tile.rect.x,
@@ -458,6 +696,12 @@ impl Sift {
                     chunk.why
                 } else {
                     format!("{}. {}", chunk.place, chunk.why)
+                },
+                offer: match chunk.reason.offer() {
+                    Offer::Trash => ChunkOffer::Trash,
+                    Offer::Versions => ChunkOffer::Versions,
+                    Offer::OpenTrash => ChunkOffer::OpenTrash,
+                    Offer::Look => ChunkOffer::Look,
                 },
                 folder: chunk.folder,
             })

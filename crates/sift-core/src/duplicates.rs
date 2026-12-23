@@ -35,6 +35,16 @@ pub struct Duplicates {
     pub extra: u64,
 }
 
+impl Duplicates {
+    /// The copies that go: the suggested ones, changed by hand where `flipped`
+    /// names them.
+    pub fn chosen<'a>(&'a self, flipped: &'a HashSet<Id>) -> impl Iterator<Item = &'a FileCopy> {
+        self.copies
+            .iter()
+            .filter(|copy| copy.suggested != flipped.contains(&copy.id))
+    }
+}
+
 /// What the duplicates page shows.
 #[derive(Clone, Default)]
 pub struct DuplicatesPage {
@@ -399,5 +409,10 @@ mod tests {
         let page = index.duplicates_page(1);
         assert_eq!(page.sets.len(), 1);
         assert!(page.summary().contains("extra copies"));
+        let set = &page.sets[0];
+        let suggested = set.chosen(&HashSet::new()).count();
+        assert!(suggested < set.copies.len());
+        let first = HashSet::from([set.copies[0].id.clone()]);
+        assert_eq!(set.chosen(&first).count(), suggested + 1);
     }
 }

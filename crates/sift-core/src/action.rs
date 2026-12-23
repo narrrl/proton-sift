@@ -389,12 +389,12 @@ impl Index {
         let computer = matches!(root.kind, RootKind::Computer { .. });
         let total = self.total(id);
         let detail = if entry.is_folder() {
-            format!(
-                "{} in {} and {}",
-                human_bytes(total.bytes),
-                count(total.files, "file", "files"),
-                count(total.folders, "folder", "folders")
-            )
+            let files = count(total.files, "file", "files");
+            let folders = match total.folders {
+                0 => String::new(),
+                n => format!(" and {}", count(n, "folder", "folders")),
+            };
+            format!("{} in {files}{folders}", human_bytes(total.bytes))
         } else {
             human_bytes(total.bytes)
         };

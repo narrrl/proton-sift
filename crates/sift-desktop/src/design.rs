@@ -178,6 +178,39 @@ pub fn file_tile(theme: &Theme, status: button::Status) -> button::Style {
     tile(theme, status, colors(theme).track)
 }
 
+pub fn chosen_tile(theme: &Theme, status: button::Status) -> button::Style {
+    let mut style = file_tile(theme, status);
+    style.border.width = 2.0;
+    style
+}
+
+/// A button that cannot be undone.
+pub fn danger(theme: &Theme, status: button::Status) -> button::Style {
+    let mut style = primary(theme, status);
+    let strength = if status == button::Status::Hovered {
+        1.0
+    } else {
+        0.88
+    };
+    style.background = Some(color!(0xBA3450).scale_alpha(strength).into());
+    style
+}
+
+/// Behind a question.
+pub fn scrim(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Color::BLACK.scale_alpha(0.55).into()),
+        ..Default::default()
+    }
+}
+
+/// What was done, with an undo.
+pub fn notice(theme: &Theme) -> container::Style {
+    let mut style = card(theme);
+    style.background = Some(theme.palette().primary.scale_alpha(0.16).into());
+    style
+}
+
 pub fn input(theme: &Theme, status: text_input::Status) -> text_input::Style {
     let mut style = text_input::default(theme, status);
     let focused = matches!(status, text_input::Status::Focused { .. });
