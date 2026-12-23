@@ -1,0 +1,113 @@
+# The desktop packages. A release calls this too.
+name: Packages
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - crates/sift-desktop/**
+      - packaging/**
+      - scripts/package-linux.sh
+      - scripts/build-windows.sh
+      - .github/workflows/packages.yml
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: deb and rpm
+    # The oldest system the packages are for sets the glibc they need.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.96'
+      - uses: Swatinem/rust-cache@v2.9.1
+        with:
+          key: linux-packages
+      - run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config rpm cpio desktop-file-utils
+      - run: scripts/package-linux.sh
+      - name: Install the deb and start the app
+        run: |
+          sudo apt-get install -y ./dist/*.deb xvfb
+          proton-sift --help
+          # Still up after ten seconds: 124 is the timeout's own code.
+          code=0
+          timeout 10 xvfb-run -a env ICED_BACKEND=tiny-skia proton-sift --demo || code=$?
+          [ "$code" = 124 ] || { echo "::error::The app stopped with $code"; exit 1; }
+      - name: Look into both packages
+        run: |
+          for format in deb rpm; do
+            stage="$RUNNER_TEMP/$format"
+            mkdir -p "$stage"
+            if [ "$format" = deb ]; then
+              dpkg-deb --info dist/*.deb
+              dpkg-deb --extract dist/*.deb "$stage"
+            else
+              rpm -qp --requires dist/*.rpm
+              rpm2cpio dist/*.rpm | (cd "$stage" && cpio -id --quiet)
+            fi
+            desktop-file-validate "$stage/usr/share/applications/io.narl.proton-sift.desktop"
+            test -s "$stage/usr/share/icons/hicolor/512x512/apps/io.narl.proton-sift.png"
+            test -s "$stage/usr/share/polkit-1/actions/io.narl.proton-sift.policy"
+            test -x "$stage/usr/bin/proton-sift"
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux
+          path: |
+            dist/*.deb
+            dist/*.rpm
+          if-no-files-found: error
+
+  windows:
+    name: Windows zip and installer
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.96'
+          targets: x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@v2.9.1
+        with:
+          key: windows-packages
+      - run: sudo apt-get update && sudo apt-get install -y mingw-w64 msitools wixl zip
+      - run: scripts/build-windows.sh
+      - run: msiinfo export dist/*.msi File | grep proton-sift.exe
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: |
+            dist/*-windows.zip
+            dist/*.msi
+          if-no-files-found: error
+
+  try-windows:
+    name: Install on Windows
+    needs: windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows
+      - name: Install, start, remove
+        shell: pwsh
+        run: |
+          $msi = (Get-Item *.msi).FullName
+          $run = Start-Process msiexec -ArgumentList '/i', "`"$msi`"", '/qn' -Wait -PassThru
+          if ($run.ExitCode -ne 0) { throw "The installer ended with $($run.ExitCode)" }
+          $env:ICED_BACKEND = 'tiny-skia'
+          $app = Start-Process "$env:ProgramFiles\Proton Sift\proton-sift.exe" -ArgumentList '--demo' -PassThru
+          Start-Sleep 10
+          if ($app.HasExited) { throw "The app stopped with $($app.ExitCode)" }
+          $app | Stop-Process
+          $app.WaitForExit()
+          $run = Start-Process msiexec -ArgumentList '/x', "`"$msi`"", '/qn' -Wait -PassThru
+          if ($run.ExitCode -ne 0) { throw "The removal ended with $($run.ExitCode)" }
+          if (Test-Path "$env:ProgramFiles\Proton Sift\proton-sift.exe") { throw 'The app is still there' }

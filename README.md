@@ -48,6 +48,8 @@ cargo run -p sift-desktop -- --demo
 
 On Linux, `sudo packaging/install.sh /` installs the build with its menu entry and the polkit policy that lets Sift ask for your password before it unlocks.
 
+`scripts/package-linux.sh` builds the deb and rpm, `scripts/build-windows.sh` the Windows installer on Linux, and `makepkg -fi` in `packaging/` an Arch package. [docs/RELEASING.md](docs/RELEASING.md) describes a release.
+
 Tests: `cargo test --workspace`. The tests in `e2e/` run the engine against a local server and need its source next to this repository.
 
 ## Structure

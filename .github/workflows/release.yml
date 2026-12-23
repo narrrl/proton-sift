@@ -1,0 +1,214 @@
+# A release is a `v<version>` tag on main. The tag is the version of record:
+# the first job checks that the commit is on main, and that the tag, Cargo.toml,
+# the iOS project and CHANGELOG.md all name the same version. The Android
+# version name and code follow from Cargo.toml.
+#
+# `workflow_dispatch` builds everything and publishes nothing, which is how to
+# rehearse a release without burning a tag.
+#
+# Secrets (Settings > Secrets and variables > Actions):
+#   RELEASE_KEYSTORE_BASE64  base64 of ~/Keys/proton-sift/release.p12
+#   RELEASE_STORE_PASSWORD   store_password from release.json
+#   RELEASE_KEY_PASSWORD     key_password from release.json
+#   RELEASE_KEY_ALIAS        alias from release.json
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  NDK_VERSION: 30.0.16248370
+  BUILD_TOOLS: 37.0.0
+  CARGO_NDK_VERSION: 4.1.2
+
+jobs:
+  verify:
+    name: Tag and versions
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: The tag is on main
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main ||
+            { echo "::error::$GITHUB_REF_NAME points at a commit that is not on main"; exit 1; }
+
+      - name: The tag, Cargo.toml, the iOS project and the changelog agree
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          cargo="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
+          ios="$(sed -n 's/^ *MARKETING_VERSION: *//p' ios/project.yml | head -n1)"
+          echo "tag=$tag cargo=$cargo ios=$ios"
+          [ "$tag" = "$cargo" ] || { echo "::error::tag $tag != Cargo.toml $cargo"; exit 1; }
+          [ "$tag" = "$ios" ] || { echo "::error::tag $tag != ios/project.yml $ios"; exit 1; }
+          grep -qx "## $tag" CHANGELOG.md || { echo "::error::CHANGELOG.md has no '## $tag' entry"; exit 1; }
+
+      - name: No path patch on the SDK
+        run: |
+          ! grep -q '^\[patch\.crates-io\]' Cargo.toml ||
+            { echo "::error::Cargo.toml carries [patch.crates-io]; releases build against the registry"; exit 1; }
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.96'
+          components: rustfmt, clippy
+      - run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
+      - uses: Swatinem/rust-cache@v2.9.1
+      - name: Rust checks
+        run: |
+          cargo fmt --all --check
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo test --locked --workspace
+
+  android:
+    name: Signed Android APK
+    needs: verify
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.96'
+          targets: aarch64-linux-android, x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2.9.1
+        with:
+          key: android-ndk-${{ env.NDK_VERSION }}-cargo-ndk-${{ env.CARGO_NDK_VERSION }}
+          cache-on-failure: true
+      # The action's default package list includes "tools", which the SDK
+      # repository no longer offers, so name the packages explicitly.
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools ndk;${{ env.NDK_VERSION }} build-tools;${{ env.BUILD_TOOLS }} platforms;android-36
+          log-accepted-android-sdk-licenses: false
+      - name: cargo-ndk
+        run: |
+          if ! cargo ndk --version 2>/dev/null | grep -Fxq "cargo-ndk ${CARGO_NDK_VERSION}"; then
+            cargo install cargo-ndk --version "${CARGO_NDK_VERSION}" --locked
+          fi
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.8'
+
+      - name: Version check
+        run: |
+          version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
+          gradle --no-daemon -q -p android :app:printAndroidVersion | grep -Fx "versionName=$version"
+
+      - name: Unit tests and signed release APK
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          PS_ANDROID_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          PS_ANDROID_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          PS_ANDROID_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          test -n "$RELEASE_KEYSTORE_BASE64"
+          test -n "$PS_ANDROID_STORE_PASSWORD"
+          test -n "$PS_ANDROID_KEY_ALIAS"
+          test -n "$PS_ANDROID_KEY_PASSWORD"
+          keystore="$RUNNER_TEMP/release.p12"
+          (umask 077 && printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$keystore")
+          unset RELEASE_KEYSTORE_BASE64
+          GRADLE=gradle PS_ANDROID_KEYSTORE="$keystore" scripts/mobile.sh android-release
+          gradle -p android --no-daemon testDebugUnitTest
+          rm -f "$keystore"
+          version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
+          apk=android/app/build/outputs/apk/release/app-release.apk
+          "$ANDROID_HOME/build-tools/${BUILD_TOOLS}/apksigner" verify --print-certs "$apk" | grep -v -i password
+          mkdir -p dist
+          cp "$apk" "dist/proton-sift-$version-android.apk"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android
+          path: dist/*.apk
+          if-no-files-found: error
+
+  # The unsigned .ipa: SideStore and AltStore re-sign it with the viewer's own
+  # Apple ID when they install it.
+  ios:
+    name: Unsigned iOS .ipa
+    needs: verify
+    runs-on: ${{ vars.MACOS_RUNNER || 'macos-15' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.96'
+          targets: aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2.9.1
+      - name: Install XcodeGen
+        run: command -v xcodegen || brew install xcodegen
+      - name: Build the .ipa
+        run: scripts/mobile.sh ipa
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ios
+          path: dist/*.ipa
+          if-no-files-found: error
+
+  packages:
+    name: Desktop
+    needs: verify
+    uses: ./.github/workflows/packages.yml
+
+  publish:
+    name: Publish
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [android, ios, packages]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Checksums
+        run: |
+          cd artifacts
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          notes="$RUNNER_TEMP/release-notes.md"
+          awk -v heading="## $version" '
+            /^## / { if (printing) exit; printing = ($0 == heading); next }
+            printing { print }
+          ' CHANGELOG.md > "$notes"
+          grep -q '[^[:space:]]' "$notes" || { echo "::error::Empty changelog entry for $version"; exit 1; }
+          gh release create "$GITHUB_REF_NAME" artifacts/* \
+            --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Proton Sift $version" --notes-file "$notes"
+
+  # Set the variable PUBLISH_AUR to true once AUR_SSH_PRIVATE_KEY is a secret.
+  aur:
+    name: AUR
+    if: startsWith(github.ref, 'refs/tags/') && vars.PUBLISH_AUR == 'true'
+    needs: publish
+    permissions:
+      contents: write
+    uses: ./.github/workflows/aur.yml
+    with:
+      version: ${{ github.ref_name }}
+    secrets:
+      AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}

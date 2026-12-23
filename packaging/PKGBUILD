@@ -1,0 +1,47 @@
+# Maintainer: Nils Pukropp <contact@narl.io>
+#
+# Local-build package: compiles the checkout containing this file.
+# Build and install: cd packaging && makepkg -fi
+
+pkgname=proton-sift
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Unofficial app that shows what fills your Proton Drive and cleans it up"
+arch=('x86_64')
+url='https://github.com/narrrl/proton-sift'
+license=('MIT')
+depends=('dbus' 'polkit' 'fontconfig' 'libxkbcommon' 'libxkbcommon-x11'
+         'libx11' 'libxcursor' 'libxi' 'libxrandr' 'wayland' 'libglvnd'
+         'vulkan-icd-loader' 'hicolor-icon-theme' 'xdg-utils' 'ca-certificates'
+         'gcc-libs' 'glibc')
+makedepends=('cargo' 'pkgconf')
+optdepends=('gnome-keyring: keep the sign-in over the Secret Service API'
+            'kwallet: keep the sign-in over the Secret Service API')
+options=('!lto' '!debug')
+
+# Sources are already present in the working tree. Cargo may fetch missing
+# dependencies, using the checked-in lockfile; no sibling checkout is needed.
+source=()
+sha256sums=()
+_workspace="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+pkgver() {
+  local version
+  version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$_workspace/Cargo.toml")
+  printf '%s' "$version"
+}
+
+build() {
+  cd "$_workspace"
+  # With libcrypto-awslc installed, aws-lc-sys links the system library, whose
+  # symbols lack the aws_lc_ prefix rustls calls, and the link fails. Build
+  # the bundled copy.
+  export AWS_LC_SYS_USE_SYSTEM=0
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR="$_workspace/target"
+  cargo build --release --locked -p sift-desktop --bin proton-sift
+}
+
+package() {
+  bash "$_workspace/packaging/install.sh" "$pkgdir"
+}
