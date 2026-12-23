@@ -4,9 +4,12 @@ use crate::format::{count, human_bytes};
 use crate::{Entry, Id, Index, RootKind};
 
 /// Smaller files take long to compare and free little.
-const LEAST: u64 = 1 << 20;
+pub(crate) const LEAST: u64 = 1 << 20;
+/// Files from this size on are worth a look for older versions, which only the
+/// details give away.
+const VERSIONS: u64 = 50 << 20;
 
-/// One of several files with the same content.
+/// One of several files or folders with the same content.
 #[derive(Clone)]
 pub struct FileCopy {
     pub id: Id,
@@ -14,18 +17,42 @@ pub struct FileCopy {
     /// The folders it is in, from its root down.
     pub place: String,
     pub modified: i64,
+    /// Whether to offer it for the trash without being asked. Never the first
+    /// copy, nothing shared, and only from My files: a computer may delete its
+    /// own file along with it, and a photo belongs to albums.
+    pub suggested: bool,
 }
 
-/// Files with the same content. The first copy is the one to keep.
+/// Files or folders with the same content. The first copy is the one to keep.
 #[derive(Clone)]
 pub struct Duplicates {
     pub copies: Vec<FileCopy>,
+    /// How many files each copy holds. `None` for files themselves.
+    pub files: Option<u64>,
     /// Why the first copy is the one to keep.
     pub keep: &'static str,
     /// Size of one copy.
     pub size: u64,
     /// What all copies but the first use.
     pub extra: u64,
+}
+
+impl Duplicates {
+    pub fn title(&self) -> String {
+        let name = self.copies.first().map_or("", |copy| &copy.name);
+        match self.files {
+            Some(files) => format!("{name} (folder with {})", count(files, "file", "files")),
+            None => name.into(),
+        }
+    }
+
+    /// The copies that go: the suggested ones, changed by hand where `flipped`
+    /// names them.
+    pub fn chosen<'a>(&'a self, flipped: &'a HashSet<Id>) -> impl Iterator<Item = &'a FileCopy> {
+        self.copies
+            .iter()
+            .filter(|copy| copy.suggested != flipped.contains(&copy.id))
+    }
 }
 
 /// What the duplicates page shows.
@@ -35,6 +62,8 @@ pub struct DuplicatesPage {
     pub sets: Vec<Duplicates>,
     /// How many sets there are in all.
     pub found: u64,
+    /// How many of them are sets of folders.
+    pub folders: u64,
     /// What all extra copies use.
     pub extra: u64,
     /// Files still to be read before more can be found.
@@ -51,9 +80,15 @@ impl DuplicatesPage {
                 "Nothing found yet.".to_owned()
             }
         } else {
+            let files = count(self.found - self.folders, "file", "files");
+            let folders = count(self.folders, "folder", "folders");
+            let what = match (self.folders, self.found - self.folders) {
+                (0, _) => files,
+                (_, 0) => folders,
+                _ => format!("{folders} and {files}"),
+            };
             format!(
-                "{} with extra copies that use {}.",
-                count(self.found, "file", "files"),
+                "{what} with extra copies that use {}.",
                 human_bytes(self.extra)
             )
         };
@@ -61,10 +96,7 @@ impl DuplicatesPage {
             text += &format!(" These are the largest {}.", self.sets.len());
         }
         if self.unread > 0 {
-            text += &format!(
-                " {} of similar size still to compare.",
-                count(self.unread, "file", "files")
-            );
+            text += &format!(" {} still to check.", count(self.unread, "file", "files"));
         }
         text
     }
@@ -82,9 +114,10 @@ struct Rank {
 }
 
 impl Index {
-    /// The files whose details must be read before duplicates can be found,
-    /// largest first. A file that no other comes close to in size cannot have a
-    /// duplicate, so its details are not needed.
+    /// The files whose details must be read before duplicates and older
+    /// versions can be found, largest first. A smaller file that no other comes
+    /// close to in size cannot have a duplicate, so its details are not needed.
+    /// Small files count only where they decide whether folders are alike.
     pub fn to_compare(&self) -> Vec<Id> {
         let mut sizes: Vec<(u64, u64, &Entry)> = self
             .comparable()
@@ -100,17 +133,26 @@ impl Index {
             let before = n > 0 && reach >= *least;
             let after = sizes.get(n + 1).is_some_and(|next| next.0 <= *most);
             let detailed = entry.file().is_some_and(|file| file.detailed);
-            if !detailed && (before || after) {
+            if !detailed && (before || after || *most >= VERSIONS) {
                 wanted.push(entry);
             }
             reach = reach.max(*most);
         }
+        let known: HashSet<&Id> = wanted.iter().map(|entry| &entry.id).collect();
+        let small: Vec<&Entry> = self
+            .to_compare_folders()
+            .into_iter()
+            .filter(|id| !known.contains(id))
+            .filter_map(|id| self.get(id))
+            .collect();
+        wanted.extend(small);
         wanted.sort_by_key(|entry| std::cmp::Reverse(entry.file().map(|file| file.stored)));
         wanted.into_iter().map(|entry| entry.id.clone()).collect()
     }
 
-    /// Files with the same content anywhere outside the trash, most wasteful
-    /// first. Knows only the files whose details were read.
+    /// Files and folders with the same content anywhere outside the trash, most
+    /// wasteful first. Knows only the files whose details were read. What lies
+    /// in alike folders is not listed again, except next to a copy elsewhere.
     pub fn duplicates(&self) -> Vec<Duplicates> {
         let mut same: HashMap<(&str, u64), Vec<&Entry>> = HashMap::new();
         for entry in self.comparable() {
@@ -120,10 +162,13 @@ impl Index {
                 same.entry((sha1, size)).or_default().push(entry);
             }
         }
+        let folders = self.alike_folders();
+        let alike: HashSet<&Id> = folders.iter().flatten().map(|folder| &folder.id).collect();
         let mut found: Vec<Duplicates> = same
-            .into_iter()
-            .filter(|(_, copies)| copies.len() > 1)
-            .map(|((_, size), copies)| self.ranked(size, copies))
+            .into_values()
+            .filter(|copies| copies.len() > 1)
+            .chain(folders)
+            .filter_map(|copies| self.ranked(copies, &alike))
             .collect();
         found.sort_by(|a, b| {
             (b.extra, &a.copies[0].place, &a.copies[0].name).cmp(&(
@@ -139,28 +184,32 @@ impl Index {
     pub fn duplicates_page(&self, most: usize) -> DuplicatesPage {
         let mut sets = self.duplicates();
         let (found, extra) = (sets.len() as u64, sets.iter().map(|set| set.extra).sum());
+        let folders = sets.iter().filter(|set| set.files.is_some()).count() as u64;
         sets.truncate(most);
         DuplicatesPage {
             sets,
             found,
+            folders,
             extra,
             unread: self.to_compare().len() as u64,
         }
     }
 
-    fn ranked(&self, size: u64, copies: Vec<&Entry>) -> Duplicates {
-        let mut ranked: Vec<(Rank, FileCopy, u64)> = copies
+    /// `None` when all of the copies go or stay with the folders in `alike`
+    /// that they are in.
+    fn ranked(&self, copies: Vec<&Entry>, alike: &HashSet<&Id>) -> Option<Duplicates> {
+        let one = *copies.first()?;
+        let mut ranked: Vec<(Rank, FileCopy, u64, bool)> = copies
             .into_iter()
             .map(|entry| {
                 let mut trail = self.trail(&entry.id);
                 trail.pop();
-                let on_computer = trail
-                    .first()
-                    .and_then(|(id, _)| self.roots().iter().find(|root| root.id == *id))
-                    .is_some_and(|root| matches!(root.kind, RootKind::Computer { .. }));
+                let root = self.root_of(&entry.id).map(|root| &root.kind);
+                let on_computer = matches!(root, Some(RootKind::Computer { .. }));
                 let folders: Vec<String> = trail.into_iter().map(|(_, name)| name).collect();
+                let shared = self.holds_shared(&entry.id);
                 let rank = Rank {
-                    not_shared: !entry.shared,
+                    not_shared: !shared,
                     on_computer,
                     looks_like_copy: looks_like_copy(&entry.name),
                     in_downloads: folders
@@ -174,11 +223,20 @@ impl Index {
                     name: entry.name.clone(),
                     place: self.place(&entry.id),
                     modified: entry.modified,
+                    suggested: !shared && root == Some(&RootKind::MyFiles),
                 };
-                (rank, copy, entry.file().map_or(0, |file| file.stored))
+                let covered = entry.parent.as_ref().is_some_and(|id| alike.contains(id));
+                (rank, copy, self.total(&entry.id).bytes, covered)
             })
             .collect();
         ranked.sort_by(|a, b| (&a.0, &a.1.id).cmp(&(&b.0, &b.1.id)));
+        // One of those in alike folders speaks for all of them.
+        let mut spoken_for = false;
+        ranked.retain(|(.., covered)| !(*covered && std::mem::replace(&mut spoken_for, true)));
+        if ranked.len() < 2 {
+            return None;
+        }
+        ranked[0].1.suggested = false;
         let (first, second) = (&ranked[0].0, &ranked[1].0);
         let keep = if first.not_shared != second.not_shared {
             "It is shared."
@@ -195,17 +253,24 @@ impl Index {
         } else {
             "All copies are alike."
         };
-        Duplicates {
+        Some(Duplicates {
             keep,
-            size,
-            extra: ranked[1..].iter().map(|(_, _, stored)| stored).sum(),
-            copies: ranked.into_iter().map(|(_, copy, _)| copy).collect(),
-        }
+            files: one.is_folder().then(|| self.total(&one.id).files),
+            size: content(one).map_or_else(|| self.total(&one.id).bytes, |(_, size)| size),
+            extra: ranked[1..].iter().map(|(_, _, stored, _)| stored).sum(),
+            copies: ranked.into_iter().map(|(_, copy, ..)| copy).collect(),
+        })
     }
 
-    /// Files worth comparing: not in the trash, and not a part of a photo,
-    /// which belongs to it even when another photo has the same.
+    /// Files worth comparing.
     fn comparable(&self) -> impl Iterator<Item = &Entry> {
+        self.in_use()
+            .filter(|entry| entry.file().is_some_and(|file| file.stored >= LEAST))
+    }
+
+    /// Files that are not in the trash, and not a part of a photo, which
+    /// belongs to it even when another photo has the same.
+    pub(crate) fn in_use(&self) -> impl Iterator<Item = &Entry> {
         let mut trashed: HashSet<&Id> = HashSet::new();
         let mut open: Vec<&Id> = self
             .roots()
@@ -219,23 +284,31 @@ impl Index {
             }
         }
         self.entries().filter(move |entry| {
-            entry
-                .file()
-                .is_some_and(|file| file.stored >= LEAST && file.companion_of.is_none())
+            entry.file().is_some_and(|file| file.companion_of.is_none())
                 && !trashed.contains(&entry.id)
         })
+    }
+}
+
+/// The checksum and size of a file, if they are known. Empty files are all
+/// alike, also without a checksum.
+pub(crate) fn content(entry: &Entry) -> Option<(&str, u64)> {
+    let file = entry.file()?;
+    match (&file.sha1, file.size) {
+        (_, Some(0)) => Some(("", 0)),
+        (Some(sha1), Some(size)) => Some((sha1, size)),
+        _ => None,
     }
 }
 
 /// Between what sizes the content is. Before the details are read that is a
 /// guess from the encrypted size, which adds a little to every block, and a
 /// preview.
-fn content_size(entry: &Entry) -> Option<(u64, u64)> {
+pub(crate) fn content_size(entry: &Entry) -> Option<(u64, u64)> {
     let file = entry.file()?;
     if file.detailed {
         // Without a hash it cannot be compared.
-        file.sha1.as_ref()?;
-        return file.size.map(|size| (size, size));
+        return content(entry).map(|(_, size)| (size, size));
     }
     let slack = file.stored / 500 + (128 << 10);
     Some((file.stored.saturating_sub(slack), file.stored))
@@ -261,14 +334,14 @@ fn looks_like_copy(name: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::index::tests::{file, folder, root};
     use crate::{Kind, Platform};
 
     const MB: u64 = 1 << 20;
 
-    fn drive() -> Index {
+    pub fn drive() -> Index {
         let mut index = Index::default();
         index.add_root(root("top", RootKind::MyFiles), folder("top", None));
         index.add_root(root("trash", RootKind::Trash), folder("trash", None));
@@ -281,7 +354,7 @@ mod tests {
         index
     }
 
-    fn known(id: &str, parent: &str, size: u64, sha1: &str) -> Entry {
+    pub fn known(id: &str, parent: &str, size: u64, sha1: &str) -> Entry {
         let mut entry = file(id, parent, size + 500);
         if let Kind::File(info) = &mut entry.kind {
             info.size = Some(size);
@@ -295,6 +368,7 @@ mod tests {
     fn only_files_close_in_size_are_compared() {
         let mut index = drive();
         for (id, parent, size) in [
+            ("lone", "top", 40 * MB),
             ("alone", "top", 900 * MB),
             ("a", "top", 50 * MB),
             ("b", "pc", 50 * MB + 700),
@@ -306,12 +380,12 @@ mod tests {
             index.insert(file(id, parent, size));
         }
         let ids: Vec<_> = index.to_compare().iter().map(ToString::to_string).collect();
-        assert_eq!(ids, ["b", "a"]);
+        assert_eq!(ids, ["alone", "c", "b", "a"]);
 
         index.insert(known("a", "top", 50 * MB - 400, "aa"));
-        assert_eq!(index.to_compare().len(), 1);
+        assert_eq!(index.to_compare().len(), 3);
         index.insert(known("b", "pc", 50 * MB - 400, "aa"));
-        assert!(index.to_compare().is_empty());
+        assert_eq!(index.to_compare().len(), 2);
         assert_eq!(index.duplicates().len(), 1);
     }
 
@@ -319,9 +393,9 @@ mod tests {
     fn a_near_miss_reaches_across_a_shorter_neighbour() {
         let mut index = drive();
         // The first guess spans both exact sizes; the second lies in between.
-        index.insert(file("wide", "top", 100 * MB));
-        index.insert(known("x", "top", 100 * MB - 200_000, "x"));
-        index.insert(known("y", "top", 100 * MB - 10, "y"));
+        index.insert(file("wide", "top", 40 * MB));
+        index.insert(known("x", "top", 40 * MB - 200_000, "x"));
+        index.insert(known("y", "top", 40 * MB - 10, "y"));
         assert_eq!(index.to_compare().len(), 1);
     }
 
@@ -355,6 +429,7 @@ mod tests {
         assert_eq!(&*found.copies[0].id, "1");
         assert_eq!(found.keep, "It is shared.");
         assert_eq!(found.copies[1].place, "My files");
+        assert!(found.copies[1].suggested && !found.copies[0].suggested);
     }
 
     #[test]
@@ -393,5 +468,10 @@ mod tests {
         let page = index.duplicates_page(1);
         assert_eq!(page.sets.len(), 1);
         assert!(page.summary().contains("extra copies"));
+        let set = &page.sets[0];
+        let suggested = set.chosen(&HashSet::new()).count();
+        assert!(suggested < set.copies.len());
+        let first = HashSet::from([set.copies[0].id.clone()]);
+        assert_eq!(set.chosen(&first).count(), suggested + 1);
     }
 }

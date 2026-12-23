@@ -65,16 +65,17 @@ jobs:
           retention-days: 14
 
   ios:
-    runs-on: macos-15
+    # Set the variable to macos-15-intel when GitHub has no Apple silicon free.
+    runs-on: ${{ vars.MACOS_RUNNER || 'macos-15' }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: '1.96'
-          targets: aarch64-apple-ios, aarch64-apple-ios-sim
+          targets: aarch64-apple-ios, aarch64-apple-ios-sim, x86_64-apple-ios
       - uses: Swatinem/rust-cache@v2.9.1
         with:
-          key: ios
+          key: ios-${{ runner.arch }}
       - run: |
           command -v xcodegen || brew install xcodegen
           scripts/mobile.sh ios

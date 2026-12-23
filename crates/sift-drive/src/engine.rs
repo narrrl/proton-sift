@@ -10,10 +10,11 @@ use proton_sdk::account::KeyPassphrases;
 use proton_sdk::config::ProtonClientConfiguration;
 use proton_sdk::login::Step;
 use proton_sdk::session::ProtonApiSession;
-use sift_core::Index;
+use sift_core::{Action, Index, Versions};
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
+use crate::act;
 use crate::scan::{self, Progress, Stage};
 use crate::sign_in::{self, Outcome, SignIn, decode, encode};
 use crate::snapshot::{self, Key};
@@ -271,24 +272,25 @@ impl Engine {
         from_start: bool,
         report: impl Fn(Progress) + Send + Sync,
     ) -> Result<()> {
-        self.one_at_a_time(&report, async |open| {
+        self.one_at_a_time(&report, true, async |open| {
             let known = guard(&open.index).clone().filter(|_| !from_start);
             let updated = match known {
                 Some(index) => scan::update(&open.drive, Index::clone(&index), &report).await?,
                 None => None,
             };
             match updated {
-                Some(index) => Ok(index),
-                None => scan::full(&open.drive, &report).await,
+                Some(index) => Ok((index, ())),
+                None => Ok((scan::full(&open.drive, &report).await?, ())),
             }
         })
-        .await
+        .await?
+        .1
     }
 
     /// Read what [`Index::duplicates`] needs. Can take long the first time. A
     /// stop keeps most of what was read.
     pub async fn compare(&self, report: impl Fn(Progress) + Send + Sync) -> Result<()> {
-        self.one_at_a_time(&report, async |open| {
+        self.one_at_a_time(&report, true, async |open| {
             let index = guard(&open.index).clone().ok_or(Error::Stopped)?;
             let mut index = Index::clone(&index);
             let keep = |index: &Index| {
@@ -302,35 +304,70 @@ impl Engine {
                 *guard(&open.index) = Some(Arc::new(index.clone()));
             };
             scan::compare(&open.drive, &mut index, &report, keep).await?;
-            Ok(index)
+            Ok((index, ()))
         })
-        .await
+        .await?
+        .1
     }
 
-    /// Run `work`, which can be stopped, and save the index it makes.
-    async fn one_at_a_time(
+    /// Change the Drive. What is no longer as the index says is left alone.
+    /// Only a lock stops it, because half of a change helps nobody.
+    pub async fn act(
+        &self,
+        action: &Action,
+        report: impl Fn(Progress) + Send + Sync,
+    ) -> Result<sift_core::Outcome> {
+        let (outcome, saved) = self
+            .one_at_a_time(&report, false, async |open| {
+                let seen = guard(&open.index).clone().ok_or(Error::Stopped)?;
+                act::act(&open.drive, &seen, action, &report).await
+            })
+            .await?;
+        if saved.is_err() {
+            // The change was made, and that is what counts here.
+            tracing::warn!("the index could not be saved after a change");
+        }
+        Ok(outcome)
+    }
+
+    /// Ask Proton for the older versions of a file.
+    pub async fn versions(&self, file: &str) -> Result<Versions> {
+        let open = self.opened()?;
+        tokio::select! {
+            () = open.closing.cancelled() => Err(Error::Stopped),
+            found = act::versions(&open.drive, file) => found,
+        }
+    }
+
+    /// Run `work` and save the index it makes. Returns what else it made, and
+    /// whether the index was saved.
+    async fn one_at_a_time<T>(
         &self,
         report: scan::Report<'_>,
-        work: impl AsyncFnOnce(Arc<Open>) -> Result<Index>,
-    ) -> Result<()> {
+        can_stop: bool,
+        work: impl AsyncFnOnce(Arc<Open>) -> Result<(Index, T)>,
+    ) -> Result<(T, Result<()>)> {
         let open = self.opened()?;
         let stop = open.closing.child_token();
         let _turn = tokio::select! {
             () = stop.cancelled() => return Err(Error::Stopped),
             turn = self.scanning.lock() => turn,
         };
-        *guard(&open.scan) = stop.clone();
-        let index = tokio::select! {
+        if can_stop {
+            *guard(&open.scan) = stop.clone();
+        }
+        let (index, made) = tokio::select! {
             () = stop.cancelled() => return Err(Error::Stopped),
-            index = work(open.clone()) => Arc::new(index?),
+            done = work(open.clone()) => done?,
         };
+        let index = Arc::new(index);
         report(Progress {
             stage: Stage::Saving,
             items: index.len() as u64,
             total: None,
         });
         let path = self.snapshot.clone();
-        tokio::task::spawn_blocking(move || {
+        let saved = tokio::task::spawn_blocking(move || {
             let writable = guard(&open.writable);
             if !*writable {
                 return Err(Error::Stopped);
@@ -339,7 +376,8 @@ impl Engine {
             snapshot::save(&path, &index, &open.key, &open.account).map_err(Error::Storage)
         })
         .await
-        .unwrap_or(Err(Error::Stopped))
+        .unwrap_or(Err(Error::Stopped));
+        Ok((made, saved))
     }
 
     /// Stop a running scan. The index from before stays.

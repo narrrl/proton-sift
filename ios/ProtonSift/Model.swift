@@ -5,13 +5,21 @@ enum Screen: Equatable {
     case starting, signIn(SignIn), locked, open
 }
 
-enum Tab: Hashable { case overview, map, chunks, duplicates }
+enum Tab: Hashable { case overview, map, chunks, duplicates, trash }
 
 /// What the pages show of the index.
 struct Shown: Sendable {
     let overview: Overview
     let chunks: [BigChunk]
     let duplicates: Duplicates
+    let trash: TrashPage
+    let emptyFolders: EmptyFolders
+}
+
+/// An action that waits for an answer.
+struct Asked {
+    let action: Action
+    let question: Question
 }
 
 /// What the screens show. Every call into Rust that can wait runs on a queue.
@@ -26,6 +34,20 @@ final class SiftModel {
     private(set) var scanning: (text: String, fraction: Float)?
     private(set) var busy = false
     var problem: String?
+
+    /// The question on screen.
+    var asked: Asked?
+    /// What the last action did, until it is closed.
+    var outcome: Outcome?
+    /// The file chosen on the map.
+    var chosen: String?
+    /// What is on its way to another folder.
+    var moving: String?
+    /// Copies whose tick was changed by hand.
+    private(set) var flipped: Set<String> = []
+
+    /// Whether an action can start now.
+    var idle: Bool { scanning == nil && !busy }
 
     private let secrets = KeychainSecretStore()
     private var sift: Sift?
@@ -106,6 +128,52 @@ final class SiftModel {
         work { sift, listener in try sift.compare(listener: listener) }
     }
 
+    /// Do it, after a question where one is needed.
+    func ask(_ action: Action) {
+        guard let sift, scanning == nil else { return }
+        if let question = sift.question(action: action) {
+            asked = Asked(action: action, question: question)
+        } else {
+            perform(action)
+        }
+    }
+
+    func undo() {
+        guard scanning == nil, let ids = outcome?.undo, !ids.isEmpty else { return }
+        perform(.restore(ids: ids))
+    }
+
+    func perform(_ action: Action) {
+        outcome = nil
+        chosen = nil
+        if case .move = action { moving = nil }
+        work { [weak self] sift, listener in
+            let done = try sift.act(action: action, listener: listener)
+            Task { @MainActor in
+                if self?.screen == .open { self?.outcome = done }
+            }
+        }
+    }
+
+    /// Look for older versions of a file, and ask whether they can go.
+    func findVersions(_ file: String) {
+        guard let sift else { return }
+        act { try sift.findVersions(file: file) } then: { found in
+            guard self.screen == .open else { return }
+            if let found { self.ask(found) } else {
+                self.outcome = Outcome(said: "This file has no older versions.", undo: [])
+            }
+        }
+    }
+
+    func flip(_ copy: String) {
+        if flipped.remove(copy) == nil { flipped.insert(copy) }
+    }
+
+    func item(_ id: String) -> Item? { sift?.item(id: id) }
+
+    func canMove(_ id: String, to folder: String) -> Bool { sift?.canMove(id: id, to: folder) ?? false }
+
     private func work(_ run: @escaping @Sendable (Sift, ScanListener) throws -> Void) {
         guard let sift, scanning == nil else { return }
         scanning = ("Starting", -1)
@@ -130,11 +198,13 @@ final class SiftModel {
 
     private func show(_ sift: Sift) async {
         let read = await Self.run {
-            guard let overview = try sift.overview(), let duplicates = try sift.duplicates() else {
+            guard let overview = try sift.overview(), let duplicates = try sift.duplicates(),
+                  let trash = try sift.trash() else {
                 return Shown?.none
             }
             let chunks = sift.chunks(now: Int64(Date.now.timeIntervalSince1970))
-            return Shown(overview: overview, chunks: chunks, duplicates: duplicates)
+            return Shown(overview: overview, chunks: chunks, duplicates: duplicates, trash: trash,
+                         emptyFolders: sift.emptyFolders())
         }
         // Not after a lock that came in between.
         guard case .success(let found?) = read, screen == .open else { return }
@@ -152,6 +222,7 @@ final class SiftModel {
     /// Show a folder on the map, or the whole Drive.
     func enter(_ next: String?) {
         folder = next
+        chosen = nil
         tab = .map
     }
 
@@ -160,6 +231,11 @@ final class SiftModel {
     private func closed(_ next: Screen) {
         shown = nil
         folder = nil
+        asked = nil
+        outcome = nil
+        chosen = nil
+        moving = nil
+        flipped = []
         tab = .overview
         screen = next
     }

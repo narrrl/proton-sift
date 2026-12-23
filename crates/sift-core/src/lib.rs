@@ -2,6 +2,8 @@
 //!
 //! Knows nothing about the network, storage or any user interface.
 
+mod action;
+mod alike;
 mod category;
 mod chunks;
 mod demo;
@@ -11,8 +13,11 @@ mod index;
 mod map;
 mod overview;
 
+pub use action::{
+    Action, CopySet, Item, Outcome, Question, Skipped, TrashPage, Trashed, Versions, check_name,
+};
 pub use category::Category;
-pub use chunks::{Chunk, Reason};
+pub use chunks::{Chunk, Offer, Reason};
 pub use duplicates::{Duplicates, DuplicatesPage, FileCopy};
 pub use format::{count, human_bytes, incomplete};
 pub use index::{Entry, FileInfo, Id, Index, Kind, Platform, Quota, Root, RootKind, Total};

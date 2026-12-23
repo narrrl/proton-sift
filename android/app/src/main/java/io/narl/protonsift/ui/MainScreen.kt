@@ -21,6 +21,15 @@ private val Tab.label get() = when (this) {
     Tab.Map -> "Space map"
     Tab.Chunks -> "Big chunks"
     Tab.Duplicates -> "Duplicates"
+    Tab.Trash -> "Trash"
+}
+
+/** Five of them have to fit side by side. */
+private val Tab.short get() = when (this) {
+    Tab.Map -> "Map"
+    Tab.Chunks -> "Chunks"
+    Tab.Duplicates -> "Copies"
+    else -> label
 }
 
 private val Tab.icon: ImageVector get() = when (this) {
@@ -28,6 +37,7 @@ private val Tab.icon: ImageVector get() = when (this) {
     Tab.Map -> Icons.Default.Dashboard
     Tab.Chunks -> Icons.Default.CleaningServices
     Tab.Duplicates -> Icons.Default.FileCopy
+    Tab.Trash -> Icons.Default.Delete
 }
 
 @Composable
@@ -46,7 +56,7 @@ internal fun MainScreen(model: SiftModel) {
             NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                 Tab.entries.forEach { tab ->
                     NavigationBarItem(model.tab == tab, { model.tab = tab },
-                        icon = { Icon(tab.icon, null) }, label = { Text(tab.label) })
+                        icon = { Icon(tab.icon, null) }, label = { Text(tab.short, maxLines = 1) })
                 }
             }
         },
@@ -57,21 +67,30 @@ internal fun MainScreen(model: SiftModel) {
         val page = Modifier.fillMaxSize().padding(padding)
         if (model.tab == Tab.Map && shown != null) Column(page.padding(horizontal = 16.dp).padding(bottom = 12.dp), gap) {
             if (scanning != null) ScanCard(scanning, false, model::stopScan)
-            MapPage(shown, model.folder, model::trail, model::map, model::enter)
+            Problem(model.problem)
+            model.outcome?.let { Said(it, scanning == null, model::undo) { model.outcome = null } }
+            MapPage(shown, model.folder, model.chosen, model::trail, model::map, model::enter,
+                choose = { model.chosen = it }) { ItemBar(model) }
         } else key(model.tab) {
             Column(page.verticalScroll(rememberScrollState()).padding(16.dp, 4.dp, 16.dp, 24.dp),
                 gap, Alignment.CenterHorizontally) {
                 if (scanning != null) ScanCard(scanning, shown == null, model::stopScan)
                 Problem(model.problem)
+                model.outcome?.let { Said(it, scanning == null, model::undo) { model.outcome = null } }
+                val idle = scanning == null && !model.busy
                 when {
                     shown == null -> if (scanning == null) Button({ model.scan(false) }) { Text("Read my Drive") }
-                    model.tab == Tab.Chunks -> ChunksPage(shown.chunks, model::enter)
-                    model.tab == Tab.Duplicates -> DuplicatesPage(shown.duplicates, scanning == null, model::compare)
+                    model.tab == Tab.Chunks -> ChunksPage(shown, idle, model::enter, model::ask,
+                        model::findVersions) { model.tab = Tab.Trash }
+                    model.tab == Tab.Duplicates -> DuplicatesPage(shown.duplicates, idle, model.flipped,
+                        model::flip, model::ask, model::compare)
+                    model.tab == Tab.Trash -> TrashPage(shown.trash, idle, model::ask)
                     else -> OverviewPage(shown.overview, model::enter)
                 }
             }
         }
     }
+    model.asked?.let { Ask(it.question, model::answer) }
     if (leaving) AlertDialog({ leaving = false },
         title = { Text("Sign out?") },
         text = { Text("This erases the index, its key and your session from this phone. Your Drive stays as it is.") },

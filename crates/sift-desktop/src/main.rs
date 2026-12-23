@@ -8,11 +8,11 @@
 
 mod app;
 mod design;
+mod manage;
 
 use app::App;
 
-const USAGE: &str =
-    "Usage: proton-sift [--demo [overview|map|chunks|duplicates|computers|sign-in|locked]]";
+const USAGE: &str = "Usage: proton-sift [--demo [overview|map|folder|chunks|duplicates|computers|trash|question|sign-in|locked]]";
 
 fn main() -> iced::Result {
     let mut demo = None;

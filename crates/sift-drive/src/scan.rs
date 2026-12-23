@@ -9,7 +9,7 @@ use proton_drive_rs::{
     DeviceType, DriveEventScopeId, Node, NodeKind, ProtonDriveClient, ProtonPhotosClient,
     TrashedNode,
 };
-use proton_drive_tree_rs::changes::{self, Poll};
+use proton_drive_tree_rs::changes::{self, Poll, Touch};
 use proton_drive_tree_rs::{DEFAULT_RETRY_DELAYS, TreeSource, WalkError, WalkOptions, retry, walk};
 use proton_sdk::error::ProtonError;
 use proton_sdk::ids::{DriveEventId, LinkId, NodeUid, VolumeId};
@@ -35,6 +35,8 @@ pub enum Stage {
     Trash,
     /// Reading the details that duplicates are found by.
     Comparing,
+    /// Changing the Drive.
+    Acting,
     Saving,
 }
 
@@ -60,6 +62,7 @@ impl Progress {
             }
             (Stage::Photos, None) => format!("Reading photos: {}", items("photo", "photos")),
             (Stage::Trash, _) => "Looking into the trash".into(),
+            (Stage::Acting, _) => "Changing your Drive".into(),
             (Stage::Saving, _) => "Encrypting and saving".into(),
         }
     }
@@ -85,11 +88,11 @@ pub(crate) fn now() -> i64 {
         .map_or(0, |time| time.as_secs() as i64)
 }
 
-fn id(uid: &NodeUid) -> Id {
+pub(crate) fn id(uid: &NodeUid) -> Id {
     uid.to_string().into()
 }
 
-fn uid(id: &str) -> Option<NodeUid> {
+pub(crate) fn uid(id: &str) -> Option<NodeUid> {
     let (volume, link) = id.split_once('~')?;
     Some(NodeUid::new(VolumeId::new(volume), LinkId::new(link)))
 }
@@ -239,14 +242,14 @@ async fn add_tree(
     Ok(source.unreadable.into_inner())
 }
 
-struct Scanner<'a> {
+pub(crate) struct Scanner<'a> {
     client: &'a ProtonDriveClient,
     photos: ProtonPhotosClient,
     report: Report<'a>,
 }
 
 impl<'a> Scanner<'a> {
-    fn new(client: &'a ProtonDriveClient, report: Report<'a>) -> Self {
+    pub(crate) fn new(client: &'a ProtonDriveClient, report: Report<'a>) -> Self {
         Self {
             client,
             photos: ProtonPhotosClient::from_drive_client(client.clone()),
@@ -254,7 +257,7 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    fn at(&self, stage: Stage, items: u64, total: Option<u64>) {
+    pub(crate) fn at(&self, stage: Stage, items: u64, total: Option<u64>) {
         (self.report)(Progress {
             stage,
             items,
@@ -336,7 +339,11 @@ impl<'a> Scanner<'a> {
         Ok(())
     }
 
-    async fn photo_nodes(&self, uids: &[NodeUid], found: impl Fn(u64)) -> Result<Vec<Node>> {
+    pub(crate) async fn photo_nodes(
+        &self,
+        uids: &[NodeUid],
+        found: impl Fn(u64),
+    ) -> Result<Vec<Node>> {
         let mut nodes = Vec::with_capacity(uids.len());
         // Collected, because a stream that holds the closure is not `Send`.
         let requests: Vec<_> = uids
@@ -475,13 +482,13 @@ impl<'a> Scanner<'a> {
     }
 
     /// Apply what happened on the main volume.
-    async fn apply(&self, index: &mut Index, poll: &Poll) -> Result<()> {
+    async fn apply(&self, index: &mut Index, touched: &[Touch]) -> Result<()> {
         // Restored items would otherwise count as known.
         index.remove_root(TRASH);
         let mut seen = HashSet::new();
         let mut changed = Vec::new();
         // The last event about a node tells what it is now.
-        for touch in poll.touched.iter().rev() {
+        for touch in touched.iter().rev() {
             if !seen.insert(&touch.node) {
                 continue;
             }
@@ -520,10 +527,10 @@ impl<'a> Scanner<'a> {
         Ok(())
     }
 
-    async fn apply_photos(&self, index: &mut Index, top: &Id, poll: &Poll) -> Result<()> {
+    async fn apply_photos(&self, index: &mut Index, top: &Id, touched: &[Touch]) -> Result<()> {
         let mut seen = HashSet::new();
         let mut changed = Vec::new();
-        for touch in poll.touched.iter().rev() {
+        for touch in touched.iter().rev() {
             if !seen.insert(&touch.node) {
                 continue;
             }
@@ -539,6 +546,38 @@ impl<'a> Scanner<'a> {
                 index.insert(entry(node, Some(top.clone()), None));
             }
         }
+        Ok(())
+    }
+}
+
+impl Scanner<'_> {
+    /// Read again what the app itself changed, without waiting for the change
+    /// feed to name it.
+    pub(crate) async fn settle(&self, index: &mut Index, touched: &[Touch]) -> Result<()> {
+        let photos = index
+            .roots()
+            .iter()
+            .find(|root| root.kind == RootKind::Photos)
+            .map(|root| root.id.clone());
+        let volume = photos.as_ref().and_then(|top| Some(uid(top)?.volume_id));
+        let (of_photos, of_files): (Vec<Touch>, Vec<Touch>) = touched
+            .iter()
+            .cloned()
+            .partition(|touch| Some(&touch.node.volume_id) == volume.as_ref());
+        if !of_files.is_empty() {
+            self.apply(index, &of_files).await?;
+        }
+        if let Some(top) = &photos
+            && !of_photos.is_empty()
+        {
+            self.apply_photos(index, top, &of_photos).await?;
+        }
+        self.computers(index).await?;
+        if !touched.is_empty() {
+            self.trash(index, photos.is_some()).await?;
+        }
+        index.quota = self.quota().await?;
+        index.scanned_at = now();
         Ok(())
     }
 }
@@ -618,12 +657,12 @@ pub(crate) async fn update(
         }
         quiet = false;
         if volume == main {
-            scan.apply(&mut index, &poll).await?;
+            scan.apply(&mut index, &poll.touched).await?;
         } else if let Some(top) = &known_photos
             && uid(top).is_some_and(|top| top.volume_id == volume)
         {
             index.remove_root(PHOTOS_TRASH);
-            scan.apply_photos(&mut index, top, &poll).await?;
+            scan.apply_photos(&mut index, top, &poll.touched).await?;
         }
     }
     scan.computers(&mut index).await?;

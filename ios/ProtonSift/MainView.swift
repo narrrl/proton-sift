@@ -3,6 +3,10 @@ import SwiftUI
 struct MainView: View {
     @Bindable var model: SiftModel
 
+    private var asking: Binding<Bool> {
+        Binding { model.asked != nil } set: { if !$0 { model.asked = nil } }
+    }
+
     var body: some View {
         TabView(selection: $model.tab) {
             Page(model: model, title: "Overview") { shown in
@@ -12,14 +16,24 @@ struct MainView: View {
             MapPage(model: model)
                 .tabItem { Label("Space map", systemImage: "square.grid.2x2") }.tag(Tab.map)
             Page(model: model, title: "Big chunks") { shown in
-                ChunksPage(chunks: shown.chunks, enter: model.enter)
+                ChunksPage(model: model, shown: shown)
             }
             .tabItem { Label("Big chunks", systemImage: "sparkles") }.tag(Tab.chunks)
             Page(model: model, title: "Duplicates") { shown in
-                DuplicatesPage(duplicates: shown.duplicates, idle: model.scanning == nil, compare: model.compare)
+                DuplicatesPage(model: model, duplicates: shown.duplicates)
             }
             .tabItem { Label("Duplicates", systemImage: "doc.on.doc") }.tag(Tab.duplicates)
+            Page(model: model, title: "Trash") { shown in
+                TrashList(model: model, trash: shown.trash)
+            }
+            .tabItem { Label("Trash", systemImage: "trash") }.tag(Tab.trash)
         }
+        .alert(model.asked?.question.title ?? "", isPresented: asking, presenting: model.asked) { asked in
+            Button(asked.question.confirm, role: asked.question.permanent ? .destructive : nil) {
+                model.perform(asked.action)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text($0.question.text) }
         // A first scan can take longer than the screen stays on.
         .onChange(of: model.scanning != nil, initial: true) { _, on in
             UIApplication.shared.isIdleTimerDisabled = on
@@ -42,6 +56,7 @@ private struct Page<Content: View>: View {
                     if let problem = model.problem {
                         Problem(text: problem).frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    Said(model: model)
                     if let shown = model.shown { content(shown) } else if model.scanning == nil {
                         Button("Read my Drive") { model.scan(fromStart: false) }.buttonStyle(.pill)
                     }
@@ -88,10 +103,12 @@ private struct MapPage: View {
     let model: SiftModel
 
     var body: some View {
-        let trail = model.folder.map(model.trail) ?? []
+        let trail = model.folder.map { model.trail($0) } ?? []
         NavigationStack {
             VStack(alignment: .leading, spacing: 8) {
                 if let scanning = model.scanning { ScanCard(model: model, scanning: scanning) }
+                Problem(text: model.problem)
+                Said(model: model)
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 4) {
                         Button("Drive") { model.enter(nil) }.disabled(trail.isEmpty)
@@ -103,10 +120,15 @@ private struct MapPage: View {
                     .frame(minHeight: 44)
                 }
                 .defaultScrollAnchor(.trailing)
+                ItemBar(model: model)
                 GeometryReader { space in
                     if model.shown != nil {
                         ForEach(Array(model.map(space.size).enumerated()), id: \.offset) { _, tile in
-                            TileView(tile: tile, enter: model.enter)
+                            TileView(tile: tile, chosen: tile.id != nil && tile.id == model.chosen) {
+                                if tile.folder { model.enter(tile.id) } else {
+                                    model.chosen = model.chosen == tile.id ? nil : tile.id
+                                }
+                            }
                         }
                     }
                 }
@@ -121,10 +143,11 @@ private struct MapPage: View {
 
 private struct TileView: View {
     let tile: MapTile
-    let enter: (String?) -> Void
+    let chosen: Bool
+    let press: () -> Void
 
     var body: some View {
-        Button { enter(tile.folder) } label: {
+        Button(action: press) {
             VStack(alignment: .leading, spacing: 2) {
                 // Half a line of text helps nobody.
                 if tile.width > 44 && tile.height > 26 {
@@ -135,72 +158,14 @@ private struct TileView: View {
             .padding(.horizontal, 6).padding(.vertical, 4)
             .frame(width: CGFloat(max(tile.width - 2, 1)), height: CGFloat(max(tile.height - 2, 1)),
                    alignment: .topLeading)
-            .background(tile.folder == nil ? Palette.track : Palette.accentDim, in: RoundedRectangle(cornerRadius: 4))
+            .background(tile.folder ? Palette.accentDim : Palette.track, in: RoundedRectangle(cornerRadius: 4))
+            .overlay { if chosen { RoundedRectangle(cornerRadius: 4).strokeBorder(Palette.accent, lineWidth: 2) } }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(tile.folder == nil)
+        // The many small ones shown as one.
+        .disabled(tile.id == nil)
         .offset(x: CGFloat(tile.x), y: CGFloat(tile.y))
         .accessibilityLabel("\(tile.name), \(tile.size)")
-    }
-}
-
-private struct ChunksPage: View {
-    let chunks: [BigChunk]
-    let enter: (String) -> Void
-
-    var body: some View {
-        if chunks.isEmpty {
-            Card { Note("Nothing big that looks like it could go.") }
-        } else {
-            Note("What would free the most space and is least likely to be missed comes first. Nothing is counted twice.")
-            Card {
-                ForEach(chunks, id: \.id) { chunk in
-                    HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(chunk.name)
-                            Note(chunk.why)
-                        }
-                        Spacer()
-                        Text(chunk.size).font(.inter(15, semibold: true))
-                        if chunk.folder {
-                            Button { enter(chunk.id) } label: { Image(systemName: "chevron.right") }
-                                .accessibilityLabel("Show \(chunk.name) on the map")
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-private struct DuplicatesPage: View {
-    let duplicates: Duplicates
-    let idle: Bool
-    let compare: () -> Void
-
-    var body: some View {
-        Card {
-            Text(duplicates.summary)
-            if duplicates.unread {
-                Note("Sift asks Proton for the checksums of these files. It does not download them. You can stop at any time and go on later.")
-                Button("Compare files", action: compare).buttonStyle(.pill).disabled(!idle)
-            }
-        }
-        ForEach(duplicates.sets, id: \.copies.first?.id) { set in
-            Card {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text(set.copies.first?.name ?? "").font(.inter(15, semibold: true))
-                        Spacer()
-                        Text("\(set.extra) extra")
-                    }
-                    ForEach(Array(set.copies.enumerated()), id: \.element.id) { n, copy in
-                        Note(n == 0 ? "Keep: \(copy.place). \(set.keep)" : "Copy: \(copy.place) › \(copy.name)")
-                    }
-                }
-            }
-        }
-        Note("Files under 1 MB, files with older versions and files without a checksum can be missing.")
     }
 }

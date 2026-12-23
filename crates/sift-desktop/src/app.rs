@@ -10,13 +10,15 @@ use proton_auth_rs::browser_captcha;
 use proton_auth_rs::device_auth::{self, AuthError};
 use proton_auth_rs::{Chunked, KeyringStore, MemoryStore, SecretStore};
 use sift_core::{
-    Chunk, DuplicatesPage, Id, Index, Overview, RootKind, Tile, count, human_bytes, incomplete,
+    Chunk, DuplicatesPage, Id, Index, Overview, RootKind, Tile, TrashPage, count, human_bytes,
+    incomplete,
 };
 use sift_drive::{Engine, Error, Progress, SignIn, Status};
 use tokio::runtime::Handle;
 use zeroize::Zeroize as _;
 
 use crate::design;
+use crate::manage::{self, Manage};
 
 /// The name of this app's entries in the credential store.
 const SERVICE: &str = "io.narl.protonsift";
@@ -54,7 +56,7 @@ pub enum Message {
     Scan(bool),
     Compare,
     StopScan,
-    Scanned(Result<(), Option<String>>),
+    Scanned(Result<Option<(sift_core::Action, sift_core::Outcome)>, Option<String>>),
     Lock,
     Wipe,
     Wiped(Outcome<()>),
@@ -62,6 +64,7 @@ pub enum Message {
     /// Look into a folder on the map, or at the whole Drive.
     Enter(Option<Id>),
     AskSignOut(bool),
+    Manage(manage::Message),
     SignOut,
     SignedOut(Outcome<()>),
 }
@@ -82,15 +85,17 @@ pub enum Page {
     Chunks,
     Duplicates,
     Computers,
+    Trash,
 }
 
 impl Page {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Overview,
         Self::Map,
         Self::Chunks,
         Self::Duplicates,
         Self::Computers,
+        Self::Trash,
     ];
 
     fn label(self) -> &'static str {
@@ -100,26 +105,29 @@ impl Page {
             Self::Chunks => "Big chunks",
             Self::Duplicates => "Duplicates",
             Self::Computers => "Computers",
+            Self::Trash => "Trash",
         }
     }
 }
 
 /// What runs in the background, one at a time.
-#[derive(Clone, Copy)]
-enum Work {
+pub enum Work {
     Scan {
         from_start: bool,
     },
     /// Read the details that duplicates are found by.
     Compare,
+    Act(sift_core::Action),
 }
 
 /// The index and what the pages read from it.
-struct Shown {
-    index: Arc<Index>,
-    overview: Overview,
-    chunks: Vec<Chunk>,
-    duplicates: DuplicatesPage,
+pub struct Shown {
+    pub index: Arc<Index>,
+    pub overview: Overview,
+    pub chunks: Vec<Chunk>,
+    pub duplicates: DuplicatesPage,
+    pub trash: TrashPage,
+    pub empty_folders: Vec<Id>,
 }
 
 impl Shown {
@@ -128,6 +136,8 @@ impl Shown {
             overview: index.overview(),
             chunks: index.chunks(now()),
             duplicates: index.duplicates_page(MOST_SETS),
+            trash: index.trash_page(MOST_SETS),
+            empty_folders: index.empty_folders(),
             index,
         }
     }
@@ -136,18 +146,19 @@ impl Shown {
 pub struct App {
     runtime: Handle,
     /// `None` in the demo.
-    engine: Option<Arc<Engine>>,
+    pub engine: Option<Arc<Engine>>,
     screen: Screen,
     username: String,
     password: String,
     answer: String,
     busy: bool,
-    error: Option<String>,
-    shown: Option<Shown>,
-    page: Page,
+    pub error: Option<String>,
+    pub shown: Option<Shown>,
+    pub page: Page,
     /// The folder on the map.
-    at: Option<Id>,
-    scanning: bool,
+    pub at: Option<Id>,
+    pub manage: Manage,
+    pub scanning: bool,
     progress: Arc<Mutex<Option<Progress>>>,
     /// The page for a CAPTCHA. Deleted when it goes out of use.
     verification: Option<browser_captcha::Page>,
@@ -157,7 +168,7 @@ pub struct App {
     theme: Theme,
 }
 
-fn now() -> i64 {
+pub fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |time| time.as_secs().try_into().unwrap_or(i64::MAX))
@@ -187,6 +198,7 @@ impl App {
             shown: None,
             page: Page::Overview,
             at: None,
+            manage: Manage::default(),
             scanning: false,
             progress: Arc::default(),
             verification: None,
@@ -204,12 +216,29 @@ impl App {
                 _ => Screen::Open,
             };
             app.page = match name {
-                "map" => Page::Map,
+                "map" | "folder" => Page::Map,
                 "chunks" => Page::Chunks,
                 "duplicates" => Page::Duplicates,
                 "computers" => Page::Computers,
+                "trash" | "question" => Page::Trash,
                 _ => Page::Overview,
             };
+            if name == "folder" {
+                let index = app.shown.as_ref().map(|shown| &shown.index);
+                app.at = index.and_then(|index| {
+                    Some(
+                        index
+                            .chunks(now())
+                            .iter()
+                            .find(|c| c.folder && !c.place.is_empty())?
+                            .id
+                            .clone(),
+                    )
+                });
+            }
+            if name == "question" {
+                app.manage.ask_for_demo(app.shown.as_ref());
+            }
             return (app, theme);
         }
         // Windows limits the length of one entry, so long values are split.
@@ -246,7 +275,7 @@ impl App {
     }
 
     /// Run `work` with the engine on the background threads.
-    fn with_engine<T, F>(
+    pub fn with_engine<T, F>(
         &self,
         work: impl FnOnce(Arc<Engine>) -> F,
         done: impl Fn(Result<T, Error>) -> Message + Send + 'static,
@@ -283,6 +312,7 @@ impl App {
         self.at = None;
         self.page = Page::Overview;
         self.asking_sign_out = false;
+        self.manage = Manage::default();
         self.screen = screen;
     }
 
@@ -293,7 +323,7 @@ impl App {
         }
     }
 
-    fn scan(&mut self, work: Work) -> Task<Message> {
+    pub fn scan(&mut self, work: Work) -> Task<Message> {
         if self.scanning || self.engine.is_none() {
             return Task::none();
         }
@@ -306,8 +336,14 @@ impl App {
                     *progress.lock().unwrap_or_else(PoisonError::into_inner) = Some(now);
                 };
                 match work {
-                    Work::Scan { from_start } => engine.scan(from_start, report).await,
-                    Work::Compare => engine.compare(report).await,
+                    Work::Scan { from_start } => {
+                        engine.scan(from_start, report).await.map(|()| None)
+                    }
+                    Work::Compare => engine.compare(report).await.map(|()| None),
+                    Work::Act(action) => {
+                        let outcome = engine.act(&action, report).await?;
+                        Ok(Some((action, outcome)))
+                    }
                 }
             },
             |result| {
@@ -447,7 +483,11 @@ impl App {
                 *self.progress.lock().unwrap_or_else(PoisonError::into_inner) = None;
                 self.last_active = Instant::now();
                 if self.screen == Screen::Open {
-                    self.error = result.err().flatten();
+                    match result {
+                        Ok(Some((action, outcome))) => self.manage.done(&action, outcome),
+                        Ok(None) => {}
+                        Err(error) => self.error = error,
+                    }
                     self.show_index();
                 }
             }
@@ -461,8 +501,10 @@ impl App {
             }
             Message::Wiped(result) => self.error = result.err(),
             Message::Go(page) => self.page = page,
+            Message::Manage(message) => return self.manage(message),
             Message::Enter(folder) => {
                 self.at = folder;
+                self.manage.left_item();
                 self.page = Page::Map;
             }
             Message::AskSignOut(asking) => self.asking_sign_out = asking,
@@ -565,7 +607,7 @@ impl App {
             Screen::NoKeyring => self.no_keyring(),
             Screen::SignIn(step) => self.sign_in(step),
             Screen::Locked => self.locked(),
-            Screen::Open => self.open(),
+            Screen::Open => self.manage.over(self.open()),
         }
     }
 
@@ -798,7 +840,7 @@ impl App {
             ));
         }
         page = page.push(self.heading());
-        page = page.push(self.error_line());
+        page = page.push(self.error_line()).push(self.manage.said());
         let Some(shown) = &self.shown else {
             return page
                 .push(card(
@@ -817,12 +859,10 @@ impl App {
 
         page.push(match self.page {
             Page::Overview | Page::Map => overview_page(&shown.overview),
-            Page::Chunks => chunks_page(&shown.chunks),
-            Page::Duplicates => {
-                let idle = !self.scanning && self.engine.is_some();
-                duplicates_page(&shown.duplicates, idle)
-            }
+            Page::Chunks => self.chunks_page(shown),
+            Page::Duplicates => self.duplicates_page(&shown.duplicates),
             Page::Computers => computers_page(&shown.overview),
+            Page::Trash => self.trash_page(&shown.trash),
         })
         .into()
     }
@@ -847,11 +887,18 @@ impl App {
             if tiles.is_empty() {
                 return center(note("Nothing in here uses space.")).into();
             }
-            stack(tiles.into_iter().map(tile)).into()
+            stack(
+                tiles
+                    .into_iter()
+                    .map(|t| tile(t, self.manage.item.as_ref())),
+            )
+            .into()
         });
         column![self.heading()]
             .push(self.error_line())
+            .push(self.manage.said())
             .push(path.wrap())
+            .push(self.item_bar(index))
             .push(container(map).width(Length::Fill).height(Length::Fill))
             .spacing(12)
             .into()
@@ -946,86 +993,6 @@ fn overview_page(overview: &Overview) -> Element<'_, Message> {
     page.push(section("File types", types)).into()
 }
 
-fn chunks_page(chunks: &[Chunk]) -> Element<'_, Message> {
-    if chunks.is_empty() {
-        return card(note("Nothing big that looks like it could go."));
-    }
-    let rows = chunks.iter().map(|chunk| {
-        let mut about = column![text(&chunk.name).size(14), note(&chunk.why)].spacing(4);
-        if !chunk.place.is_empty() {
-            about = about.push(note(&chunk.place));
-        }
-        let mut line = row![
-            about.width(Length::Fill),
-            text(human_bytes(chunk.bytes))
-                .font(design::SEMIBOLD)
-                .size(14),
-        ]
-        .spacing(12)
-        .align_y(Alignment::Center);
-        if chunk.folder {
-            line = line.push(
-                button(text("Look inside").size(13))
-                    .on_press(Message::Enter(Some(chunk.id.clone())))
-                    .padding([6, 10])
-                    .style(design::quiet),
-            );
-        }
-        line.into()
-    });
-    column![
-        note("What would free the most space and is least likely to be missed comes first. Nothing is counted twice."),
-        card(Column::with_children(rows).spacing(16)),
-    ]
-    .spacing(16)
-    .into()
-}
-
-fn duplicates_page(page: &DuplicatesPage, idle: bool) -> Element<'_, Message> {
-    let mut top = column![text(page.summary()).size(14)].spacing(12);
-    if page.unread > 0 {
-        top = top
-            .push(note(
-                "Sift asks Proton for the checksums of these files. It does not download them. \
-                 You can stop at any time and go on later.",
-            ))
-            .push(
-                button(text("Compare files").size(14))
-                    .on_press_maybe(idle.then_some(Message::Compare))
-                    .padding([8, 14])
-                    .style(design::primary),
-            );
-    }
-    let sets = page.sets.iter().map(|set| {
-        let mut rows = column![
-            row![
-                text(set.copies.first().map_or("", |copy| copy.name.as_str()))
-                    .font(design::SEMIBOLD)
-                    .size(14)
-                    .width(Length::Fill),
-                text(format!("{} extra", human_bytes(set.extra))).size(14),
-            ]
-            .spacing(12)
-        ]
-        .spacing(6);
-        for (n, copy) in set.copies.iter().enumerate() {
-            rows = rows.push(if n == 0 {
-                note(format!("Keep: {}. {}", copy.place, set.keep))
-            } else {
-                note(format!("Copy: {} › {}", copy.place, copy.name))
-            });
-        }
-        card(rows)
-    });
-    column![
-        card(top),
-        Column::with_children(sets).spacing(8),
-        note("Files under 1 MB, files with older versions and files without a checksum can be missing."),
-    ]
-    .spacing(16)
-    .into()
-}
-
 fn computers_page(overview: &Overview) -> Element<'_, Message> {
     let mut rows = overview
         .roots
@@ -1072,7 +1039,7 @@ fn crumb<'a>(name: String, enter: Option<Message>) -> Element<'a, Message> {
         .into()
 }
 
-fn tile<'a>(tile: Tile) -> Element<'a, Message> {
+fn tile<'a>(tile: Tile, chosen: Option<&Id>) -> Element<'a, Message> {
     const GAP: f32 = 2.0;
     let rect = tile.rect;
     let (width, height) = ((rect.width - GAP).max(1.0), (rect.height - GAP).max(1.0));
@@ -1089,14 +1056,22 @@ fn tile<'a>(tile: Tile) -> Element<'a, Message> {
         }
         label
     });
-    let enter = tile.id.filter(|_| tile.folder);
-    let look = if enter.is_some() {
+    let look = if tile.folder {
         design::folder_tile
+    } else if tile.id.is_some() && tile.id.as_ref() == chosen {
+        design::chosen_tile
     } else {
         design::file_tile
     };
+    let press = tile.id.map(|id| {
+        if tile.folder {
+            Message::Enter(Some(id))
+        } else {
+            Message::Manage(manage::Message::Choose(Some(id)))
+        }
+    });
     pin(button(container(label).clip(true))
-        .on_press_maybe(enter.map(|id| Message::Enter(Some(id))))
+        .on_press_maybe(press)
         .padding([4, 6])
         .width(width)
         .height(height)
@@ -1126,7 +1101,7 @@ fn said<T>(result: Result<T, Error>) -> Outcome<T> {
     result.map_err(|error| error.to_string())
 }
 
-fn ago(seconds: i64) -> String {
+pub fn ago(seconds: i64) -> String {
     let seconds = u64::try_from(seconds).unwrap_or(0);
     match seconds {
         0..60 => "just now".into(),
@@ -1136,7 +1111,7 @@ fn ago(seconds: i64) -> String {
     }
 }
 
-fn note<'a>(content: impl text::IntoFragment<'a>) -> Element<'a, Message> {
+pub fn note<'a>(content: impl text::IntoFragment<'a>) -> Element<'a, Message> {
     text(content).size(13).style(design::muted).into()
 }
 
@@ -1151,7 +1126,7 @@ fn dialog<'a>(content: Column<'a, Message>) -> Element<'a, Message> {
     .into()
 }
 
-fn card<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+pub fn card<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     container(content)
         .padding(20)
         .width(Length::Fill)

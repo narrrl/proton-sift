@@ -1,71 +1,14 @@
 //! The engine against a real server, while a second client changes the Drive.
 
+mod common;
+
 use std::path::Path;
-use std::sync::Arc;
 
-use proton_drive_rs::{DeviceType, PhotoUploadMetadata, ProtonDriveClient, ProtonPhotosClient};
+use common::{MARKER, Setup, scan};
+use proton_drive_rs::{DeviceType, PhotoUploadMetadata, ProtonPhotosClient};
 use proton_sdk::ids::NodeUid;
-use psh_conformance::Instance;
 use sift_core::{Index, RootKind};
-use sift_drive::{Engine, Error, MemoryStore, Secret, SecretStore as _, SignIn, Stage, Status};
-
-const PASSWORD: &str = "correct horse battery staple";
-const MARKER: &str = "marker-name";
-
-struct Setup {
-    instance: Instance,
-    other: ProtonDriveClient,
-    root: NodeUid,
-    dir: tempfile::TempDir,
-    secrets: Arc<MemoryStore>,
-}
-
-impl Setup {
-    async fn new() -> Self {
-        let instance = Instance::start().await;
-        instance.create_user("alice", PASSWORD).await;
-        let other = instance.drive("alice", PASSWORD).await;
-        let root = other.get_my_files_folder().await.unwrap().uid;
-        Self {
-            instance,
-            other,
-            root,
-            dir: tempfile::tempdir().unwrap(),
-            secrets: Arc::default(),
-        }
-    }
-
-    fn engine(&self) -> Engine {
-        Engine::new(
-            self.instance.client_config(),
-            self.dir.path(),
-            self.secrets.clone(),
-        )
-    }
-
-    async fn signed_in(&self) -> Engine {
-        let engine = self.engine();
-        let step = engine.sign_in("alice", PASSWORD, "").await.unwrap();
-        assert_eq!(step, SignIn::Done);
-        engine
-    }
-
-    async fn folder(&self, parent: &NodeUid, name: &str) -> NodeUid {
-        self.other.create_folder(parent, name, None).await.unwrap()
-    }
-
-    async fn file(&self, parent: &NodeUid, name: &str, size: usize) -> NodeUid {
-        self.other
-            .upload_file(parent, name, "text/plain", &vec![7; size])
-            .await
-            .unwrap()
-    }
-}
-
-async fn scan(engine: &Engine) -> Arc<Index> {
-    engine.scan(false, |_| {}).await.unwrap();
-    engine.index().unwrap().unwrap()
-}
+use sift_drive::{Engine, Error, Secret, SecretStore as _, Stage, Status};
 
 fn name(index: &Index, uid: &NodeUid) -> Option<String> {
     index.get(&uid.to_string()).map(|e| e.name.clone())
@@ -109,7 +52,9 @@ async fn a_scan_finds_every_place() {
         .create_device("laptop", DeviceType::Linux)
         .await
         .unwrap();
-    setup.file(&device.root_folder_uid, "backup.txt", 20_000).await;
+    setup
+        .file(&device.root_folder_uid, "backup.txt", 20_000)
+        .await;
     let old = setup.folder(&setup.root, "old").await;
     setup.file(&old, "lost.txt", 30_000).await;
     setup.other.trash_nodes(&[old.clone()]).await.unwrap();
@@ -145,10 +90,7 @@ async fn a_scan_finds_every_place() {
     assert_eq!(overview.unreadable, 0);
     assert!(index.total(&docs.to_string()).bytes > 50_000);
     assert!(index.total(&old.to_string()).bytes > 30_000);
-    assert!(matches!(
-        overview.roots[2].kind,
-        RootKind::Computer { .. }
-    ));
+    assert!(matches!(overview.roots[2].kind, RootKind::Computer { .. }));
     assert!(overview.quota.max > 0);
 }
 
@@ -168,7 +110,11 @@ async fn an_update_ends_where_a_new_scan_would() {
 
     // One of each: rename, move into a new folder, new content, trash,
     // restore, and a new computer.
-    setup.other.rename_node(&one, "uno.txt", None).await.unwrap();
+    setup
+        .other
+        .rename_node(&one, "uno.txt", None)
+        .await
+        .unwrap();
     let new = setup.folder(&b, "new").await;
     let nested = setup.folder(&new, "nested").await;
     setup.other.move_node(&two, &nested).await.unwrap();
@@ -232,7 +178,13 @@ async fn the_index_survives_a_restart_encrypted_and_ends_with_its_key() {
 
     engine.unlock().unwrap();
     engine.lock_and_wipe().unwrap();
-    assert!(setup.secrets.get(Secret::SnapshotKey.name()).unwrap().is_none());
+    assert!(
+        setup
+            .secrets
+            .get(Secret::SnapshotKey.name())
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(std::fs::read_dir(setup.dir.path()).unwrap().count(), 0);
     engine.unlock().unwrap();
     assert!(engine.index().unwrap().is_none());
