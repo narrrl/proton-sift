@@ -1,7 +1,7 @@
 //! Changing the Drive. Everything here first reads what happened since the
 //! index was made, and leaves alone what is no longer as people saw it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use proton_drive_rs::{Node, NodeKind, ProtonDriveClient, RevisionState};
 use proton_drive_tree_rs::changes::Touch;
@@ -246,21 +246,22 @@ impl Work<'_> {
         if ids.is_empty() {
             return Ok(());
         }
+        let chosen: HashSet<&Id> = ids.iter().collect();
         // The video of a live photo goes with its photo.
-        let parts: Vec<Id> = self
+        let parts: HashSet<Id> = self
             .index
             .entries()
             .filter(|entry| {
                 entry
                     .file()
                     .and_then(|file| file.companion_of.as_ref())
-                    .is_some_and(|photo| ids.contains(photo))
-                    && !ids.contains(&entry.id)
+                    .is_some_and(|photo| chosen.contains(photo))
+                    && !chosen.contains(&entry.id)
             })
             .map(|entry| entry.id.clone())
             .collect();
         let mut nodes = uids(ids);
-        nodes.extend(uids(&parts));
+        nodes.extend(parts.iter().filter_map(|id| uid(id)));
         let mut done = self.client.trash_nodes(&nodes).await?;
         // Proton may take the parts along by itself, and then refuse them.
         done.retain(|(node, result)| result.is_ok() || !parts.contains(&id(node)));
@@ -270,7 +271,7 @@ impl Work<'_> {
 
     /// Only what is in the trash can be deleted for good.
     fn in_trash(&mut self, ids: &[Id]) -> Vec<Id> {
-        let trash = self.index.all_trash();
+        let trash: HashSet<Id> = self.index.all_trash().into_iter().collect();
         let (good, bad): (Vec<Id>, Vec<Id>) =
             ids.iter().cloned().partition(|id| trash.contains(id));
         for id in bad {
