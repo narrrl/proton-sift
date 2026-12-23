@@ -189,7 +189,7 @@ private fun DuplicateCard(set: DuplicateSet, flipped: Set<String>, flip: (String
     // One always stays, so the last one cannot be ticked.
     val last = ticked.size + 1 >= set.copies.size
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(set.copies.first().name, Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+        Text(set.title, Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
         Text("${set.extra} extra")
     }
     Column {

@@ -96,7 +96,7 @@ class ScreensTest {
     @Test fun oneCopyAlwaysStays() {
         val asked = mutableListOf<Action>()
         val flipped = mutableStateOf(emptySet<String>())
-        val set = DuplicateSet(listOf(DuplicateCopy("a", "a.mp4", "My files", false),
+        val set = DuplicateSet("a.mp4", listOf(DuplicateCopy("a", "a.mp4", "My files", false),
             DuplicateCopy("b", "b.mp4", "My files", true)), "It is the oldest.", "1 GB")
         compose.setContent {
             Column {

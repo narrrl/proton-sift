@@ -1,10 +1,11 @@
 //! What the app can change in a Drive: the question before, the checks, and
 //! what is said after. The work itself is done elsewhere.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
+use crate::duplicates::content;
 use crate::format::{count, human_bytes};
-use crate::{Id, Index, Root, RootKind};
+use crate::{Entry, Id, Index, Root, RootKind};
 
 /// A change to the Drive.
 #[derive(Clone)]
@@ -292,7 +293,21 @@ impl Index {
         }
     }
 
-    fn holds_shared(&self, id: &str) -> bool {
+    /// The file itself, or every file below a folder.
+    fn files_in(&self, id: &str) -> Vec<&Entry> {
+        let mut files = Vec::new();
+        let mut open: Vec<&Entry> = self.get(id).into_iter().collect();
+        while let Some(entry) = open.pop() {
+            if entry.is_folder() {
+                open.extend(self.children(&entry.id));
+            } else {
+                files.push(entry);
+            }
+        }
+        files
+    }
+
+    pub(crate) fn holds_shared(&self, id: &str) -> bool {
         let mut seen = HashSet::new();
         let mut open: Vec<_> = self.get(id).into_iter().collect();
         while let Some(entry) = open.pop() {
@@ -350,6 +365,13 @@ impl Index {
     /// has no copy anymore is left alone.
     pub fn copy_sets(&self, chosen: &[Id]) -> (Vec<CopySet>, Vec<Skipped>) {
         let mut left: HashSet<&Id> = chosen.iter().collect();
+        // Sets overlap: a file can be in one, and its folder in another. So
+        // count what is left of each content too.
+        let mut rest: HashMap<(&str, u64), usize> = HashMap::new();
+        for content in self.in_use().filter_map(content) {
+            *rest.entry(content).or_default() += 1;
+        }
+        let mut gone: HashSet<&Id> = HashSet::new();
         let mut skipped = Vec::new();
         let mut sets = Vec::new();
         for set in self.duplicates() {
@@ -366,6 +388,32 @@ impl Index {
                 skipped.push(self.skip(&first, "One copy always stays."));
                 keep.push(first);
             }
+            trash.retain(|id| {
+                let going: Vec<&Entry> = self
+                    .files_in(id)
+                    .into_iter()
+                    .filter(|file| !gone.contains(&file.id))
+                    .collect();
+                for content in going.iter().copied().filter_map(content) {
+                    if let Some(count) = rest.get_mut(&content) {
+                        *count -= 1;
+                    }
+                }
+                let lost = |file: &&Entry| {
+                    let content = content(file);
+                    content.is_none_or(|content| content.1 > 0 && rest.get(&content) == Some(&0))
+                };
+                if going.iter().any(lost) {
+                    for content in going.iter().copied().filter_map(content) {
+                        *rest.entry(content).or_default() += 1;
+                    }
+                    skipped.push(self.skip(id, "One copy always stays."));
+                    keep.push(id.clone());
+                    return false;
+                }
+                gone.extend(going.iter().map(|file| &file.id));
+                true
+            });
             if !trash.is_empty() {
                 sets.push(CopySet { keep, trash });
             }
@@ -488,7 +536,7 @@ impl Index {
 mod tests {
     use super::*;
     use crate::index::tests::{file, folder, root};
-    use crate::{Entry, Kind, Platform};
+    use crate::{Kind, Platform};
 
     fn ids(ids: &[&str]) -> Vec<Id> {
         ids.iter().map(|id| Id::from(*id)).collect()

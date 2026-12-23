@@ -153,6 +153,40 @@ async fn the_last_copy_stays() {
 }
 
 #[tokio::test]
+async fn a_folder_goes_while_its_twin_stays() {
+    let setup = Setup::new().await;
+    let mut tops = Vec::new();
+    for name in ["trip", "trip (1)"] {
+        let top = setup.folder(&setup.root, name).await;
+        let inner = setup.folder(&top, "more").await;
+        setup.file(&top, "film.mp4", 3 * MB).await;
+        setup.file(&inner, "note.txt", 500).await;
+        tops.push(top);
+    }
+    let engine = setup.signed_in().await;
+    scan(&engine).await;
+    // The notes are small, and still decide.
+    assert_eq!(index(&engine).to_compare().len(), 4);
+    engine.compare(|_| {}).await.unwrap();
+    let page = index(&engine).duplicates_page(9);
+    assert_eq!((page.found, page.folders), (1, 1));
+    let copies: Vec<_> = page.sets[0].copies.iter().map(|c| c.id.clone()).collect();
+    assert_eq!(copies, [id(&tops[0]), id(&tops[1])]);
+
+    // Something new in the copy makes it none.
+    let new = setup.file(&tops[1], "new.txt", 100).await;
+    let outcome = act(&engine, Action::TrashCopies(vec![id(&tops[1])])).await;
+    assert_eq!((outcome.done.len(), outcome.skipped.len()), (0, 1));
+
+    setup.other.trash_nodes(&[new]).await.unwrap();
+    scan(&engine).await;
+    let outcome = act(&engine, Action::TrashCopies(vec![id(&tops[1])])).await;
+    assert_eq!(outcome.done, [id(&tops[1])]);
+    assert_eq!(index(&engine).total(&id(&tops[0])).files, 2);
+    assert_true(&engine).await;
+}
+
+#[tokio::test]
 async fn folders_are_made_renamed_and_moved() {
     let setup = Setup::new().await;
     let a = setup.folder(&setup.root, "a").await;

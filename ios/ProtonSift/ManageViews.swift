@@ -201,7 +201,7 @@ private struct DuplicateCard: View {
         let last = ticked.count + 1 >= set.copies.count
         Card {
             HStack {
-                Text(set.copies.first?.name ?? "").font(.inter(15, semibold: true))
+                Text(set.title).font(.inter(15, semibold: true))
                 Spacer()
                 Text("\(set.extra) extra")
             }

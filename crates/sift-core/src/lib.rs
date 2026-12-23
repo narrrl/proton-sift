@@ -3,6 +3,7 @@
 //! Knows nothing about the network, storage or any user interface.
 
 mod action;
+mod alike;
 mod category;
 mod chunks;
 mod demo;

@@ -91,6 +91,7 @@ impl Index {
         for n in 0..240 {
             b.file(&documents, &format!("Letter {n}.pdf"), n % 7, 1000 + n, 30);
         }
+        let taxes = b.folder(&documents, "Taxes 2023");
         let projects = b.folder(&files, "Projects");
         let website = b.folder(&projects, "website");
         let modules = b.folder(&website, "node_modules");
@@ -101,6 +102,13 @@ impl Index {
         b.file(&downloads, "ubuntu-24.04.iso", 5900, 9001, 420);
         b.file(&downloads, "Photos export.zip", 7300, 9002, 610);
         b.file(&downloads, "Holiday 2019 (1).mp4", 1400 + 3 * 310, 3, 100);
+
+        let copy = b.folder(&downloads, "Taxes 2023 (1)");
+        for folder in [&taxes, &copy] {
+            for n in 0..14 {
+                b.file(folder, &format!("Receipt {n}.pdf"), 2 + n, 9200 + n, 90);
+            }
+        }
 
         let photos = b.root("Photos", RootKind::Photos);
         for n in 0..1800 {

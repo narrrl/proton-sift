@@ -204,9 +204,11 @@ pub struct DuplicateCopy {
     pub suggested: bool,
 }
 
-/// Files with the same content. The first copy is the one to keep.
+/// Files or folders with the same content. The first copy is the one to keep.
 #[derive(Clone, uniffi::Record)]
 pub struct DuplicateSet {
+    /// The name, and for a folder what is in it.
+    pub title: String,
     pub copies: Vec<DuplicateCopy>,
     pub keep: String,
     /// What the other copies use.
@@ -616,6 +618,7 @@ impl Sift {
                 .sets
                 .into_iter()
                 .map(|set| DuplicateSet {
+                    title: set.title(),
                     keep: set.keep.into(),
                     extra: human_bytes(set.extra),
                     copies: set

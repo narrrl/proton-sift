@@ -39,10 +39,12 @@ case "${1:-bindings}" in
   android-release)
     android_libs
     "${GRADLE:-gradle8}" -p android --no-daemon --no-configuration-cache assembleRelease ;;
+  # The simulator runs what the Mac itself runs.
   ios)
-    ios_project aarch64-apple-ios aarch64-apple-ios-sim
+    if [ "$(uname -m)" = arm64 ]; then sim=aarch64-apple-ios-sim arch=arm64; else sim=x86_64-apple-ios arch=x86_64; fi
+    ios_project aarch64-apple-ios "$sim"
     xcodebuild -project ios/ProtonSift.xcodeproj -scheme ProtonSift -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
-      -derivedDataPath ios/build/DerivedData ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build ;;
+      -derivedDataPath ios/build/DerivedData ARCHS="$arch" CODE_SIGNING_ALLOWED=NO build ;;
   # Start the build of `ios` in a simulator and fail if it does not stay up.
   ios-launch)
     device="$(xcrun simctl list devices available | sed -nE 's/^ +iPhone.*\(([0-9A-F-]{36})\).*/\1/p' | head -n1)"

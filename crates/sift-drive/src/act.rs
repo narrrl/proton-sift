@@ -239,6 +239,8 @@ impl Work<'_> {
                 }
             }
         }
+        // A file in a folder that goes, goes with it.
+        let good = self.index.topmost(&good);
         self.trash_checked(&good).await
     }
 

@@ -500,7 +500,7 @@ impl App {
         let last = chosen.len() + 1 >= set.copies.len();
         let mut rows = column![
             row![
-                text(set.copies.first().map_or("", |copy| copy.name.as_str()))
+                text(set.title())
                     .font(design::SEMIBOLD)
                     .size(14)
                     .width(Length::Fill),

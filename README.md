@@ -12,7 +12,7 @@ This is an unofficial app. It is not made or endorsed by Proton.
 
 - **Space map:** every folder as an area as big as what it holds. Create, rename and move folders on it.
 - **Big chunks:** what would free the most space and is least likely to be missed, with the reason. Empty folders too.
-- **Duplicates:** files with the same content, found by the checksums Proton keeps. Sift suggests which copy to keep.
+- **Duplicates:** files and whole folders with the same content, found by the checksums Proton keeps. Sift suggests which copy to keep.
 - **Older versions:** how much they use, and a way to delete them.
 - **Computers:** the size and last sync of each one in your Drive. Rename or remove them.
 - **Trash:** restore, delete for good, or empty it.
