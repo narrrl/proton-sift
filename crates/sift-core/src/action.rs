@@ -245,13 +245,15 @@ impl Index {
             },
             Action::RemoveComputer(id) => {
                 let total = self.total(id);
+                let mut text = format!(
+                    "This deletes {} ({}) from Proton Drive for good, without the trash. If that computer is still in use, its sync stops. Sift does not touch the files on the computer itself.",
+                    count(total.files, "file", "files"),
+                    human_bytes(total.bytes)
+                );
+                self.warn_unread(std::slice::from_ref(id), &mut text);
                 Question {
                     title: format!("Remove “{}” and all it synced?", self.name_of(id)),
-                    text: format!(
-                        "This deletes {} ({}) from Proton Drive for good, without the trash. If that computer is still in use, its sync stops. Sift does not touch the files on the computer itself.",
-                        count(total.files, "file", "files"),
-                        human_bytes(total.bytes)
-                    ),
+                    text,
                     confirm: "Delete for good",
                     permanent: true,
                 }
@@ -277,6 +279,10 @@ impl Index {
         if ids.iter().any(|id| self.holds_shared(id)) {
             *text += " Something in it is shared. Others lose access.";
         }
+        self.warn_unread(ids, text);
+    }
+
+    fn warn_unread(&self, ids: &[Id], text: &mut String) {
         let unread = ids.iter().any(|id| {
             self.get(id).is_some_and(|entry| entry.is_folder())
                 && self.root_of(id).is_some_and(|root| root.unreadable > 0)

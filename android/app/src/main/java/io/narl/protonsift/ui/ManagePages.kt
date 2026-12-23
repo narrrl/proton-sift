@@ -92,7 +92,8 @@ internal fun ItemActions(
 ) = Column {
     Text(item.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
     Note(item.detail)
-    FlowRow {
+    // So that the labels line up with the name.
+    FlowRow(Modifier.offset(x = (-12).dp)) {
         @Composable
         fun offer(label: String, press: () -> Unit) = TextButton(press, enabled = idle) { Text(label) }
         if (item.canHold) offer("New folder") { create(item.id) }
