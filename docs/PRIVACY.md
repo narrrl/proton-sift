@@ -6,6 +6,8 @@ Sift needs to know the name, size, date and folder of everything in your Drive. 
 
 Sift signs in to Proton and reads the metadata of your files. It decrypts names on your device. It never downloads the contents of a file or a thumbnail.
 
+Sift changes your Drive only when you tell it to. The names of new and renamed folders and files are encrypted on your device before they are sent.
+
 It talks to Proton's servers only. There is no telemetry, no crash reporting and no server of its own.
 
 ## What stays on the device

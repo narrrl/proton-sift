@@ -52,16 +52,29 @@ extension ButtonStyle where Self == PillButtonStyle {
     static var pill: PillButtonStyle { PillButtonStyle() }
 }
 
-/// The app's mark: three bars, each narrower than the one before.
+/// The app's mark: the pie chart of the icon, without its copper.
 struct Mark: View {
+    private struct Slice: Shape {
+        let from: Double
+        let to: Double
+        func path(in rect: CGRect) -> Path {
+            let middle = CGPoint(x: rect.midX, y: rect.midY)
+            var path = Path()
+            path.move(to: middle)
+            path.addArc(center: middle, radius: rect.width / 2, startAngle: .degrees(from),
+                        endAngle: .degrees(to), clockwise: false)
+            path.closeSubpath()
+            return path
+        }
+    }
+
     var body: some View {
-        VStack(spacing: 6) {
-            Capsule().fill(.white).frame(width: 34, height: 7)
-            Capsule().fill(.white.opacity(0.8)).frame(width: 23, height: 7)
-            Capsule().fill(Color(UIColor(hex: 0xF2C9AA))).frame(width: 10, height: 7)
+        ZStack {
+            Slice(from: 62, to: 268).fill(Color(UIColor(hex: 0x7A50EA)))
+            Slice(from: 2, to: 58).fill(Color(UIColor(hex: 0xD49CE2)))
+            Slice(from: 272, to: 358).fill(Color(UIColor(hex: 0xCCBAF3))).offset(x: 2, y: -2)
         }
         .frame(width: 64, height: 64)
-        .background(Palette.accent, in: RoundedRectangle(cornerRadius: 16))
         .accessibilityHidden(true)
     }
 }

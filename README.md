@@ -2,11 +2,27 @@
 
 # Proton Sift
 
-See what fills your Proton Drive. Sift reads the names, sizes and dates in your Drive and shows where the space went, on Android, iOS, Linux and Windows.
+See what fills your Proton Drive, and clean it up. Sift reads the names, sizes and dates in your Drive and shows where the space went, on Android, iOS, Linux and Windows.
 
 This is an unofficial app. It is not made or endorsed by Proton.
 
-> **Status:** early development. The app only reads so far: overview, space map, big chunks, duplicates and computers. Cleaning up comes next.
+> **Status:** early development, without a release so far. Try it on files you can spare first.
+
+## What it does
+
+- **Space map:** every folder as an area as big as what it holds. Create, rename and move folders on it.
+- **Big chunks:** what would free the most space and is least likely to be missed, with the reason. Empty folders too.
+- **Duplicates:** files with the same content, found by the checksums Proton keeps. Sift suggests which copy to keep.
+- **Older versions:** how much they use, and a way to delete them.
+- **Computers:** the size and last sync of each one in your Drive. Rename or remove them.
+- **Trash:** restore, delete for good, or empty it.
+
+## How it cleans up
+
+- Cleaning up only moves things to the trash, and you can undo it.
+- Before each change Sift reads the latest state of your Drive. It leaves alone what was moved or changed since you looked.
+- One copy of each duplicate always stays. Copies on computers, in Photos and shared ones are never ticked by themselves.
+- Only three things are permanent: deleting from the trash, deleting older versions and removing a computer. Each asks first and says what is lost.
 
 ## Privacy
 
