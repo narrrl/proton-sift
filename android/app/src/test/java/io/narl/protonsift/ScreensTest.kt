@@ -5,6 +5,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import io.narl.protonsift.ui.Ask
+import io.narl.protonsift.ui.DuplicatesPage
 import io.narl.protonsift.ui.Field
 import io.narl.protonsift.ui.MapPage
 import io.narl.protonsift.ui.OverviewPage
@@ -15,12 +17,16 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import uniffi.sift_bridge.Action
 import uniffi.sift_bridge.Crumb
+import uniffi.sift_bridge.DuplicateCopy
+import uniffi.sift_bridge.DuplicateSet
 import uniffi.sift_bridge.Duplicates
 import uniffi.sift_bridge.MapTile
 import uniffi.sift_bridge.Overview
 import uniffi.sift_bridge.Place
 import uniffi.sift_bridge.PlaceKind
+import uniffi.sift_bridge.Question
 import uniffi.sift_bridge.SignIn
 import uniffi.sift_bridge.Usage
 
@@ -69,20 +75,55 @@ class ScreensTest {
         assertEquals(listOf("a"), entered)
     }
 
-    @Test fun onlyFoldersOnTheMapCanBeEntered() {
-        val entered = mutableListOf<String?>()
-        val tiles = listOf(MapTile("inner", "Films", "2 GB", 0f, 0f, 100f, 100f),
-            MapTile(null, "a.iso", "1 GB", 100f, 0f, 100f, 100f))
+    @Test fun foldersOnTheMapOpenAndFilesAreChosen() {
+        val pressed = mutableListOf<String?>()
+        val tiles = listOf(MapTile("inner", true, "Films", "2 GB", 0f, 0f, 100f, 100f),
+            MapTile("iso", false, "a.iso", "1 GB", 100f, 0f, 100f, 100f),
+            MapTile(null, false, "12 more", "1 MB", 200f, 0f, 100f, 100f))
         compose.setContent {
             Column {
-                MapPage(Shown(overview, emptyList(), Duplicates(emptyList(), "", false)), "a", { listOf(Crumb("a", "laptop")) }, { _, _ -> tiles }) {
-                    entered += it
-                }
+                MapPage(Shown(overview), "a", null, { listOf(Crumb("a", "laptop")) }, { _, _ -> tiles },
+                    enter = { pressed += it }, choose = { pressed += "chosen $it" }) {}
             }
         }
-        compose.onNodeWithText("a.iso").assertHasNoClickAction()
+        compose.onNodeWithText("12 more").assertHasNoClickAction()
+        compose.onNodeWithText("a.iso").performClick()
         compose.onNodeWithText("Films").performClick()
         compose.onNodeWithText("Drive").performClick()
-        assertEquals(listOf("inner", null), entered)
+        assertEquals(listOf("chosen iso", "inner", null), pressed)
+    }
+
+    @Test fun oneCopyAlwaysStays() {
+        val asked = mutableListOf<Action>()
+        val flipped = mutableStateOf(emptySet<String>())
+        val set = DuplicateSet(listOf(DuplicateCopy("a", "a.mp4", "My files", false),
+            DuplicateCopy("b", "b.mp4", "My files", true)), "It is the oldest.", "1 GB")
+        compose.setContent {
+            Column {
+                DuplicatesPage(Duplicates(listOf(set), "1 file", false), true, flipped.value,
+                    { flipped.value = if (it in flipped.value) flipped.value - it else flipped.value + it },
+                    { asked += it }, {})
+            }
+        }
+        val first = compose.onNodeWithText("My files › a.mp4", substring = true)
+        val second = compose.onNodeWithText("My files › b.mp4")
+        first.assertIsNotEnabled()
+        compose.onNodeWithText("Move 1 copy to the trash").performClick()
+        // Without the tick on the second, the first can go instead.
+        second.performClick()
+        compose.onNodeWithText("Move 1 copy to the trash").assertDoesNotExist()
+        first.assertIsEnabled().performClick()
+        second.assertIsNotEnabled()
+        compose.onNodeWithText("Move 1 copy to the trash").performClick()
+        assertEquals(listOf<Action>(Action.TrashCopies(listOf("b")), Action.TrashCopies(listOf("a"))), asked)
+    }
+
+    @Test fun aQuestionIsAnsweredOnce() {
+        val answers = mutableListOf<Boolean>()
+        compose.setContent { Ask(Question("Delete “a” for good?", "Nothing can bring it back.", "Delete for good", true)) { answers += it } }
+        compose.onNodeWithText("Nothing can bring it back.").assertExists()
+        compose.onNodeWithText("Delete for good").performClick()
+        compose.onNodeWithText("Cancel").performClick()
+        assertEquals(listOf(true, false), answers)
     }
 }

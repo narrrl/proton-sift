@@ -12,16 +12,22 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.sift_bridge.Action
 import uniffi.sift_bridge.BigChunk
 import uniffi.sift_bridge.Crumb
 import uniffi.sift_bridge.Duplicates
+import uniffi.sift_bridge.EmptyFolders
+import uniffi.sift_bridge.Item
 import uniffi.sift_bridge.MapTile
+import uniffi.sift_bridge.Outcome
 import uniffi.sift_bridge.Overview
+import uniffi.sift_bridge.Question
 import uniffi.sift_bridge.ScanListener
 import uniffi.sift_bridge.Sift
 import uniffi.sift_bridge.SiftException
 import uniffi.sift_bridge.SignIn
 import uniffi.sift_bridge.Status
+import uniffi.sift_bridge.TrashPage
 
 internal sealed interface Screen {
     data object Starting : Screen
@@ -30,10 +36,19 @@ internal sealed interface Screen {
     data object Open : Screen
 }
 
-internal enum class Tab { Overview, Map, Chunks, Duplicates }
+internal enum class Tab { Overview, Map, Chunks, Duplicates, Trash }
 
 /** What the pages show of the index. */
-internal class Shown(val overview: Overview, val chunks: List<BigChunk>, val duplicates: Duplicates)
+internal class Shown(
+    val overview: Overview,
+    val chunks: List<BigChunk> = emptyList(),
+    val duplicates: Duplicates = Duplicates(emptyList(), "", false),
+    val trash: TrashPage = TrashPage(emptyList(), "", emptyList()),
+    val emptyFolders: EmptyFolders = EmptyFolders(emptyList(), emptyList()),
+)
+
+/** An action that waits for an answer. */
+internal class Asked(val action: Action, val question: Question)
 
 internal data class Scanning(val text: String = "Starting", val fraction: Float = -1f)
 
@@ -51,6 +66,18 @@ internal class SiftModel(app: Application) : AndroidViewModel(app) {
     var busy by mutableStateOf(false)
         private set
     var problem by mutableStateOf<String?>(null)
+    /** The question on screen. */
+    var asked by mutableStateOf<Asked?>(null)
+        private set
+    /** What the last action did, until it is closed. */
+    var outcome by mutableStateOf<Outcome?>(null)
+    /** The file chosen on the map. */
+    var chosen by mutableStateOf<String?>(null)
+    /** What is on its way to another folder. */
+    var moving by mutableStateOf<String?>(null)
+    /** Copies whose tick was changed by hand. */
+    var flipped by mutableStateOf(emptySet<String>())
+        private set
     var deviceHasLock by mutableStateOf(true)
         private set
 
@@ -109,6 +136,50 @@ internal class SiftModel(app: Application) : AndroidViewModel(app) {
     /** Read the checksums that duplicates are found by. */
     fun compare() = work { sift, listener -> sift.compare(listener) }
 
+    /** Do it, after a question where one is needed. */
+    fun ask(action: Action) {
+        if (scanning != null) return
+        val question = sift?.question(action)
+        if (question == null) perform(action) else asked = Asked(action, question)
+    }
+
+    fun answer(yes: Boolean) {
+        val action = asked?.action
+        asked = null
+        if (yes && action != null) perform(action)
+    }
+
+    fun undo() {
+        val ids = outcome?.undo.orEmpty()
+        if (scanning == null && ids.isNotEmpty()) perform(Action.Restore(ids))
+    }
+
+    private fun perform(action: Action) {
+        outcome = null
+        chosen = null
+        if (action is Action.Move) moving = null
+        work { sift, listener ->
+            val done = sift.act(action, listener)
+            viewModelScope.launch { if (screen == Screen.Open) outcome = done }
+        }
+    }
+
+    /** Look for older versions of a file, and ask whether they can go. */
+    fun findVersions(file: String) = act {
+        val found = need().findVersions(file)
+        ({
+            if (screen == Screen.Open) {
+                if (found == null) outcome = Outcome("This file has no older versions.", emptyList()) else ask(found)
+            }
+        })
+    }
+
+    fun flip(copy: String) { flipped = if (copy in flipped) flipped - copy else flipped + copy }
+
+    fun item(id: String): Item? = sift?.item(id)
+
+    fun canMove(id: String, to: String): Boolean = sift?.canMove(id, to) == true
+
     private fun work(run: (Sift, ScanListener) -> Unit) {
         val sift = sift ?: return
         if (scanning != null) return
@@ -135,7 +206,8 @@ internal class SiftModel(app: Application) : AndroidViewModel(app) {
     private fun read(sift: Sift): Shown? = runCatching {
         val overview = sift.overview() ?: return@runCatching null
         val duplicates = sift.duplicates() ?: return@runCatching null
-        Shown(overview, sift.chunks(System.currentTimeMillis() / 1000), duplicates)
+        val trash = sift.trash() ?: return@runCatching null
+        Shown(overview, sift.chunks(System.currentTimeMillis() / 1000), duplicates, trash, sift.emptyFolders())
     }.getOrNull()
 
     private fun show(found: Shown) {
@@ -155,6 +227,7 @@ internal class SiftModel(app: Application) : AndroidViewModel(app) {
     /** Show a folder on the map, or the whole Drive. */
     fun enter(next: String?) {
         folder = next
+        chosen = null
         tab = Tab.Map
     }
 
@@ -163,6 +236,11 @@ internal class SiftModel(app: Application) : AndroidViewModel(app) {
     private fun closed(next: Screen) {
         shown = null
         folder = null
+        asked = null
+        outcome = null
+        chosen = null
+        moving = null
+        flipped = emptySet()
         tab = Tab.Overview
         screen = next
     }

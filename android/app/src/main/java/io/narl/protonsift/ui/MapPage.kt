@@ -1,11 +1,11 @@
 package io.narl.protonsift.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -16,16 +16,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.narl.protonsift.Shown
-import uniffi.sift_bridge.BigChunk
 import uniffi.sift_bridge.Crumb
-import uniffi.sift_bridge.Duplicates
 import uniffi.sift_bridge.MapTile
 
 @Composable
 internal fun MapPage(
-    shown: Shown, folder: String?,
+    shown: Shown, folder: String?, chosen: String?,
     trail: (String) -> List<Crumb>, map: (width: Float, height: Float) -> List<MapTile>,
-    enter: (String?) -> Unit,
+    enter: (String?) -> Unit, choose: (String?) -> Unit, bar: @Composable () -> Unit,
 ) {
     val way = remember(shown, folder) { folder?.let(trail).orEmpty() }
     val scroll = rememberScrollState()
@@ -39,19 +37,23 @@ internal fun MapPage(
             TextButton({ enter(crumb.id) }, enabled = depth < way.lastIndex) { Text(crumb.name, maxLines = 1) }
         }
     }
+    bar()
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val tiles = remember(shown, folder, maxWidth, maxHeight) { map(maxWidth.value, maxHeight.value) }
         if (tiles.isEmpty()) Note("Nothing in here uses space.", Modifier.align(Alignment.Center))
-        tiles.forEach { Tile(it, enter) }
+        tiles.forEach { tile ->
+            Tile(tile, tile.id != null && tile.id == chosen) {
+                if (tile.folder) enter(tile.id) else choose(tile.id.takeIf { it != chosen })
+            }
+        }
     }
 }
 
 @Composable
-private fun Tile(tile: MapTile, enter: (String?) -> Unit) {
+private fun Tile(tile: MapTile, chosen: Boolean, press: () -> Unit) {
     val place = Modifier.absoluteOffset(tile.x.dp, tile.y.dp).size(tile.width.dp, tile.height.dp).padding(1.dp)
         .semantics { contentDescription = "${tile.name}, ${tile.size}" }
     val colors = MaterialTheme.colorScheme
-    val folder = tile.folder
     val label = @Composable {
         // Half a line of text helps nobody.
         if (tile.width > 44 && tile.height > 26) Column(Modifier.padding(6.dp, 4.dp)) {
@@ -60,54 +62,10 @@ private fun Tile(tile: MapTile, enter: (String?) -> Unit) {
             if (tile.height > 48) Text(tile.size, style = MaterialTheme.typography.labelSmall, maxLines = 1)
         }
     }
-    if (folder != null) Surface({ enter(folder) }, place, shape = MaterialTheme.shapes.extraSmall,
-        color = colors.primaryContainer, contentColor = colors.onPrimaryContainer, content = label)
+    if (tile.id != null) Surface(press, place, shape = MaterialTheme.shapes.extraSmall,
+        color = if (tile.folder) colors.primaryContainer else colors.surfaceContainerHighest,
+        contentColor = if (tile.folder) colors.onPrimaryContainer else colors.onSurface,
+        border = if (chosen) BorderStroke(2.dp, colors.primary) else null, content = label)
+    // The many small ones shown as one.
     else Surface(place, MaterialTheme.shapes.extraSmall, colors.surfaceContainerHighest, content = label)
-}
-
-@Composable
-internal fun ChunksPage(chunks: List<BigChunk>, enter: (String) -> Unit) {
-    if (chunks.isEmpty()) return Section { Note("Nothing big that looks like it could go.") }
-    Note("What would free the most space and is least likely to be missed comes first. Nothing is counted twice.")
-    Section {
-        chunks.forEach { chunk ->
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f), Arrangement.spacedBy(4.dp)) {
-                    Text(chunk.name)
-                    Note(chunk.why)
-                }
-                Text(chunk.size, fontWeight = FontWeight.SemiBold)
-                if (chunk.folder) IconButton({ enter(chunk.id) }) {
-                    Icon(Icons.Default.ChevronRight, "Show ${chunk.name} on the map")
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun DuplicatesPage(duplicates: Duplicates, idle: Boolean, compare: () -> Unit) {
-    Section {
-        Text(duplicates.summary)
-        if (duplicates.unread) {
-            Note("Sift asks Proton for the checksums of these files. It does not download them. " +
-                "You can stop at any time and go on later.")
-            Button(compare, enabled = idle) { Text("Compare files") }
-        }
-    }
-    duplicates.sets.forEach { set ->
-        Surface(Modifier.widthIn(max = 640.dp).fillMaxWidth(), MaterialTheme.shapes.medium,
-            MaterialTheme.colorScheme.surfaceContainer) {
-            Column(Modifier.padding(16.dp), Arrangement.spacedBy(6.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(set.copies.first().name, Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
-                    Text("${set.extra} extra")
-                }
-                set.copies.forEachIndexed { n, copy ->
-                    Note(if (n == 0) "Keep: ${copy.place}. ${set.keep}" else "Copy: ${copy.place} › ${copy.name}")
-                }
-            }
-        }
-    }
-    Note("Files under 1 MB, files with older versions and files without a checksum can be missing.")
 }
