@@ -30,7 +30,9 @@ internal fun OverviewPage(overview: Overview, enter: (String) -> Unit) {
         }
     }
     Section("File types") { overview.types.forEach { UsageRow(it) } }
-    Note("Updated " + DateUtils.getRelativeTimeSpanString(overview.scannedAt * 1000))
+    val scanned = overview.scannedAt * 1000
+    val fresh = System.currentTimeMillis() - scanned < DateUtils.MINUTE_IN_MILLIS
+    Note("Updated " + if (fresh) "just now" else DateUtils.getRelativeTimeSpanString(scanned))
 }
 
 @Composable
