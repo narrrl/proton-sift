@@ -1,8 +1,11 @@
-# Feed rPGP's S2K in large chunks; see vendor/README.md.
+# Feed rPGP's S2K in large chunks: release 0.23.1 with one commit on top, from
+# the fork that Proton Stream uses too. Unlocking a node key hashes tens of
+# megabytes; the commit hands them to the hasher in 8 KiB blocks instead of a
+# few dozen bytes at a time. The hashed bytes are the same. Drop this file once
+# a release of rPGP has the change.
 #
-# The patch lives here rather than in Cargo.toml: the release workflow
-# refuses a `[patch.crates-io]` there, which is how it catches a path patch
-# to an unpublished sibling SDK checkout. This patch points inside this
-# repository and changes how S2K input is fed, not what it hashes.
+# The patch lives here rather than in Cargo.toml: the release workflow refuses
+# a `[patch.crates-io]` there, which is how it catches a path patch to an
+# unpublished sibling SDK checkout.
 [patch.crates-io]
-pgp = { path = "vendor/pgp-0.23.0" }
+pgp = { git = "https://github.com/narrrl/rpgp", rev = "03c2eb395a1a0f3b9dc5d15d1f946358a546db75" }
