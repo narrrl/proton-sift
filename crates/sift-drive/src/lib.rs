@@ -11,7 +11,7 @@ mod secret;
 mod sign_in;
 mod snapshot;
 
-pub use engine::{Engine, Status};
+pub use engine::{Engine, Queue, Status};
 pub use error::{Error, Result};
 pub use proton_auth_rs::{self, MemoryStore, SecretStore};
 pub use proton_sdk::config::ProtonClientConfiguration;

@@ -19,8 +19,8 @@ import uniffi.sift_bridge.ChunkOffer
 import uniffi.sift_bridge.DuplicateSet
 import uniffi.sift_bridge.Duplicates
 import uniffi.sift_bridge.Item
-import uniffi.sift_bridge.Outcome
 import uniffi.sift_bridge.Question
+import uniffi.sift_bridge.Queue
 import uniffi.sift_bridge.TrashPage
 
 /** The question before an action. What cannot be undone is red. */
@@ -35,14 +35,36 @@ internal fun Ask(question: Question, answer: (Boolean) -> Unit) = AlertDialog({ 
     },
     dismissButton = { TextButton({ answer(false) }) { Text("Cancel") } })
 
-/** What the last action did. */
+/** What waits, and what was done. People can go on meanwhile. */
 @Composable
-internal fun Said(outcome: Outcome, idle: Boolean, undo: () -> Unit, close: () -> Unit) = Section {
-    Text(outcome.said)
-    Row(Modifier.fillMaxWidth(), Arrangement.End) {
-        if (outcome.undo.isNotEmpty()) TextButton(undo, enabled = idle) { Text("Undo") }
-        TextButton(close) { Text("Close") }
+internal fun QueueCard(
+    queue: Queue, working: Boolean, undo: () -> Unit, close: () -> Unit, tryAgain: () -> Unit, leave: () -> Unit,
+) {
+    if (queue.waiting.isNotEmpty()) Section {
+        if (!queue.paused) LinearProgressIndicator(Modifier.fillMaxWidth())
+        Text(queue.waiting)
+        if (queue.paused) {
+            Problem(queue.problem)
+            Row(Modifier.fillMaxWidth(), Arrangement.End) {
+                TextButton(leave, enabled = !working) { Text("Leave as it was") }
+                TextButton(tryAgain, enabled = !working) { Text("Try again") }
+            }
+        } else Note("You can go on meanwhile.")
     }
+    if (!queue.paused && queue.problem.isNotEmpty()) Said(queue.problem, close)
+    if (queue.said.isNotEmpty()) Section {
+        Text(queue.said)
+        Row(Modifier.fillMaxWidth(), Arrangement.End) {
+            if (queue.canUndo) TextButton(undo) { Text("Undo") }
+            TextButton(close) { Text("Close") }
+        }
+    }
+}
+
+@Composable
+internal fun Said(text: String, close: () -> Unit) = Section {
+    Text(text)
+    TextButton(close, Modifier.align(Alignment.End)) { Text("Close") }
 }
 
 private sealed interface Naming {
@@ -54,7 +76,7 @@ private sealed interface Naming {
 /** What can be done with the chosen file or the open folder. */
 @Composable
 internal fun ItemBar(model: SiftModel) {
-    val idle = model.scanning == null && !model.busy
+    val idle = !model.busy
     val folder = model.folder
     val moving = model.moving
     var naming by remember { mutableStateOf<Naming?>(null) }
@@ -174,7 +196,7 @@ internal fun DuplicatesPage(
                 "You can stop at any time and go on later.")
             Button(compare, enabled = idle) { Text("Compare files") }
         }
-        if (ticked.isNotEmpty()) Button({ ask(Action.TrashCopies(ticked)) }, enabled = idle) {
+        if (ticked.isNotEmpty()) Button({ ask(Action.TrashCopies(ticked)) }) {
             Text(if (ticked.size == 1) "Move 1 copy to the trash" else "Move ${ticked.size} copies to the trash")
         }
     }

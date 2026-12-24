@@ -14,7 +14,8 @@ mod map;
 mod overview;
 
 pub use action::{
-    Action, CopySet, Item, Outcome, Question, Skipped, TrashPage, Trashed, Versions, check_name,
+    Action, CopySet, Item, Outcome, Question, Seen, Skipped, TrashPage, Trashed, Versions,
+    check_name,
 };
 pub use category::Category;
 pub use chunks::{Chunk, Offer, Reason};

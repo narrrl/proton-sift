@@ -68,7 +68,7 @@ internal fun MainScreen(model: SiftModel) {
         if (model.tab == Tab.Map && shown != null) Column(page.padding(horizontal = 16.dp).padding(bottom = 12.dp), gap) {
             if (scanning != null) ScanCard(scanning, false, model::stopScan)
             Problem(model.problem)
-            model.outcome?.let { Said(it, scanning == null, model::undo) { model.outcome = null } }
+            Waiting(model)
             MapPage(shown, model.folder, model.chosen, model::trail, model::map, model::enter,
                 choose = { model.chosen = it }) { ItemBar(model) }
         } else key(model.tab) {
@@ -76,13 +76,13 @@ internal fun MainScreen(model: SiftModel) {
                 gap, Alignment.CenterHorizontally) {
                 if (scanning != null) ScanCard(scanning, shown == null, model::stopScan)
                 Problem(model.problem)
-                model.outcome?.let { Said(it, scanning == null, model::undo) { model.outcome = null } }
-                val idle = scanning == null && !model.busy
+                Waiting(model)
+                val idle = !model.busy
                 when {
                     shown == null -> if (scanning == null) Button({ model.scan(false) }) { Text("Read my Drive") }
                     model.tab == Tab.Chunks -> ChunksPage(shown, idle, model::enter, model::ask,
                         model::findVersions) { model.tab = Tab.Trash }
-                    model.tab == Tab.Duplicates -> DuplicatesPage(shown.duplicates, idle, model.flipped,
+                    model.tab == Tab.Duplicates -> DuplicatesPage(shown.duplicates, scanning == null, model.flipped,
                         model::flip, model::ask, model::compare)
                     model.tab == Tab.Trash -> TrashPage(shown.trash, idle, model::ask)
                     else -> OverviewPage(shown.overview, model::enter)
@@ -96,6 +96,12 @@ internal fun MainScreen(model: SiftModel) {
         text = { Text("This erases the index, its key and your session from this phone. Your Drive stays as it is.") },
         confirmButton = { TextButton({ leaving = false; model.signOut() }) { Text("Sign out") } },
         dismissButton = { TextButton({ leaving = false }) { Text("Cancel") } })
+}
+
+@Composable
+private fun Waiting(model: SiftModel) {
+    model.notice?.let { Said(it) { model.notice = null } }
+    QueueCard(model.queue, model.working, model::undo, model::dismiss, model::tryAgain, model::forgetWaiting)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

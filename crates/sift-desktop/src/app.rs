@@ -56,7 +56,11 @@ pub enum Message {
     Scan(bool),
     Compare,
     StopScan,
-    Scanned(Result<Option<(sift_core::Action, sift_core::Outcome)>, Option<String>>),
+    Scanned(Result<(), Option<String>>),
+    /// A step of what waits is done, and whether there is more.
+    Worked(bool),
+    /// The window should close.
+    Close(window::Id),
     Lock,
     Wipe,
     Wiped(Outcome<()>),
@@ -117,7 +121,6 @@ pub enum Work {
     },
     /// Read the details that duplicates are found by.
     Compare,
-    Act(sift_core::Action),
 }
 
 /// The index and what the pages read from it.
@@ -159,6 +162,10 @@ pub struct App {
     pub at: Option<Id>,
     pub manage: Manage,
     pub scanning: bool,
+    /// Waiting actions are being done.
+    pub working: bool,
+    /// To be closed once that is over.
+    closing: Option<window::Id>,
     progress: Arc<Mutex<Option<Progress>>>,
     /// The page for a CAPTCHA. Deleted when it goes out of use.
     verification: Option<browser_captcha::Page>,
@@ -200,6 +207,8 @@ impl App {
             at: None,
             manage: Manage::default(),
             scanning: false,
+            working: false,
+            closing: None,
             progress: Arc::default(),
             verification: None,
             asking_sign_out: false,
@@ -217,7 +226,7 @@ impl App {
             };
             app.page = match name {
                 "map" | "folder" => Page::Map,
-                "chunks" => Page::Chunks,
+                "chunks" | "queue" => Page::Chunks,
                 "duplicates" => Page::Duplicates,
                 "computers" => Page::Computers,
                 "trash" | "question" => Page::Trash,
@@ -235,6 +244,9 @@ impl App {
                             .clone(),
                     )
                 });
+            }
+            if name == "queue" {
+                app.manage.wait_for_demo(app.shown.as_ref());
             }
             if name == "question" {
                 app.manage.ask_for_demo(app.shown.as_ref());
@@ -254,6 +266,7 @@ impl App {
     pub fn subscription(&self) -> Subscription<Message> {
         let mut all = vec![
             iced::system::theme_changes().map(Message::Theme),
+            window::close_requests().map(Message::Close),
             window::resize_events().map(|(_, size)| Message::Size(size)),
         ];
         if self.scanning {
@@ -336,14 +349,8 @@ impl App {
                     *progress.lock().unwrap_or_else(PoisonError::into_inner) = Some(now);
                 };
                 match work {
-                    Work::Scan { from_start } => {
-                        engine.scan(from_start, report).await.map(|()| None)
-                    }
-                    Work::Compare => engine.compare(report).await.map(|()| None),
-                    Work::Act(action) => {
-                        let outcome = engine.act(&action, report).await?;
-                        Ok(Some((action, outcome)))
-                    }
+                    Work::Scan { from_start } => engine.scan(from_start, report).await,
+                    Work::Compare => engine.compare(report).await,
                 }
             },
             |result| {
@@ -355,7 +362,22 @@ impl App {
         )
     }
 
-    fn show_index(&mut self) {
+    /// Do the next step of what waits, unless one is being done.
+    pub fn work(&mut self) -> Task<Message> {
+        if self.working || self.engine.is_none() {
+            return Task::none();
+        }
+        self.working = true;
+        self.with_engine(
+            |engine| async move { engine.work(|_| {}).await },
+            |more| Message::Worked(more.unwrap_or(false)),
+        )
+    }
+
+    pub fn show_index(&mut self) {
+        if let Some(engine) = &self.engine {
+            self.manage.queue = engine.queue();
+        }
         let index = self.engine.as_ref().and_then(|e| e.index().ok()).flatten();
         self.shown = index.map(Shown::new);
         // The folder on the map can be gone after an update.
@@ -384,7 +406,7 @@ impl App {
             Message::Active => self.last_active = Instant::now(),
             Message::Tick => {
                 // Not during a scan: a first one can take longer than this.
-                if !self.scanning && self.last_active.elapsed() >= IDLE {
+                if !self.scanning && !self.working && self.last_active.elapsed() >= IDLE {
                     self.lock();
                 }
             }
@@ -483,13 +505,36 @@ impl App {
                 *self.progress.lock().unwrap_or_else(PoisonError::into_inner) = None;
                 self.last_active = Instant::now();
                 if self.screen == Screen::Open {
-                    match result {
-                        Ok(Some((action, outcome))) => self.manage.done(&action, outcome),
-                        Ok(None) => {}
-                        Err(error) => self.error = error,
+                    if let Err(error) = result {
+                        self.error = error;
                     }
                     self.show_index();
                 }
+            }
+            Message::Worked(more) => {
+                self.working = false;
+                self.last_active = Instant::now();
+                let mut again = more;
+                if self.screen == Screen::Open {
+                    self.show_index();
+                    // Added in the moment the last step ended.
+                    again |= self.manage.queue.waiting.is_some();
+                }
+                if self.screen == Screen::Open && again && !self.manage.queue.paused {
+                    return self.work();
+                }
+                if let Some(id) = self.closing.take() {
+                    // What failed is worth a look first.
+                    if !self.manage.queue.paused {
+                        return window::close(id);
+                    }
+                }
+            }
+            Message::Close(id) => {
+                if self.closing.is_some() || self.manage.queue.waiting.is_none() || !self.working {
+                    return window::close(id);
+                }
+                self.closing = Some(id);
             }
             Message::Lock => self.lock(),
             Message::Wipe => {
@@ -840,7 +885,9 @@ impl App {
             ));
         }
         page = page.push(self.heading());
-        page = page.push(self.error_line()).push(self.manage.said());
+        page = page
+            .push(self.error_line())
+            .extend(self.manage.waiting(self.working, self.closing.is_some()));
         let Some(shown) = &self.shown else {
             return page
                 .push(card(
@@ -896,7 +943,7 @@ impl App {
         });
         column![self.heading()]
             .push(self.error_line())
-            .push(self.manage.said())
+            .extend(self.manage.waiting(self.working, self.closing.is_some()))
             .push(path.wrap())
             .push(self.item_bar(index))
             .push(container(map).width(Length::Fill).height(Length::Fill))

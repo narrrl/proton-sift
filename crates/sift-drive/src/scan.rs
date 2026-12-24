@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use futures_util::future::try_join_all;
 use futures_util::stream::{self, StreamExt as _, TryStreamExt as _};
 use proton_drive_rs::{
     DeviceType, DriveEventScopeId, Node, NodeKind, ProtonDriveClient, ProtonPhotosClient,
@@ -77,6 +78,9 @@ impl Progress {
         )
     }
 }
+
+/// Volume ID and the event its changes are read from next.
+pub(crate) type Cursors = Vec<(String, String)>;
 
 pub(crate) type Report<'a> = &'a (dyn Fn(Progress) + Send + Sync);
 
@@ -154,7 +158,7 @@ fn place(name: &str, id: &str) -> Entry {
 
 /// Whether a failure is about this one folder. The rest of the Drive can still
 /// be read then, and the folder is reported as missing.
-fn is_local(error: &ProtonError) -> bool {
+pub(crate) fn is_local(error: &ProtonError) -> bool {
     match error {
         ProtonError::Api(api) => {
             (400..500).contains(&api.http_status) && !matches!(api.http_status, 401 | 408 | 429)
@@ -279,7 +283,7 @@ impl<'a> Scanner<'a> {
 
     /// Bring the computers up to date: add new ones with their content, and
     /// drop those that are gone.
-    async fn computers(&self, index: &mut Index) -> Result<()> {
+    pub(crate) async fn computers(&self, index: &mut Index) -> Result<()> {
         let devices = self.client.enumerate_devices().await?;
         let present: HashSet<Id> = devices.iter().map(|d| id(&d.root_folder_uid)).collect();
         let gone: Vec<Id> = index
@@ -483,8 +487,6 @@ impl<'a> Scanner<'a> {
 
     /// Apply what happened on the main volume.
     async fn apply(&self, index: &mut Index, touched: &[Touch]) -> Result<()> {
-        // Restored items would otherwise count as known.
-        index.remove_root(TRASH);
         let mut seen = HashSet::new();
         let mut changed = Vec::new();
         // The last event about a node tells what it is now.
@@ -492,9 +494,14 @@ impl<'a> Scanner<'a> {
             if !seen.insert(&touch.node) {
                 continue;
             }
-            if touch.removed {
-                index.remove(&id(&touch.node));
-            } else {
+            let node = id(&touch.node);
+            let trashed = index.in_trash(&node);
+            // What this app moved to the trash is there already. And what was
+            // restored would otherwise count as known.
+            if touch.removed != trashed {
+                index.remove(&node);
+            }
+            if !touch.removed {
                 changed.push(touch.node.clone());
             }
         }
@@ -534,9 +541,14 @@ impl<'a> Scanner<'a> {
             if !seen.insert(&touch.node) {
                 continue;
             }
-            if touch.removed {
-                index.remove(&id(&touch.node));
-            } else if id(&touch.node) != *top {
+            let node = id(&touch.node);
+            let trashed = index.in_trash(&node);
+            // What this app moved to the trash is there already. And what was
+            // restored would otherwise count as known.
+            if touch.removed != trashed {
+                index.remove(&node);
+            }
+            if !touch.removed && node != *top {
                 changed.push(touch.node.clone());
             }
         }
@@ -551,8 +563,7 @@ impl<'a> Scanner<'a> {
 }
 
 impl Scanner<'_> {
-    /// Read again what the app itself changed, without waiting for the change
-    /// feed to name it.
+    /// Read these again, wherever they are.
     pub(crate) async fn settle(&self, index: &mut Index, touched: &[Touch]) -> Result<()> {
         let photos = index
             .roots()
@@ -572,12 +583,6 @@ impl Scanner<'_> {
         {
             self.apply_photos(index, top, &of_photos).await?;
         }
-        self.computers(index).await?;
-        if !touched.is_empty() {
-            self.trash(index, photos.is_some()).await?;
-        }
-        index.quota = self.quota().await?;
-        index.scanned_at = now();
         Ok(())
     }
 }
@@ -621,6 +626,50 @@ pub(crate) async fn full(client: &ProtonDriveClient, report: Report<'_>) -> Resu
     Ok(index)
 }
 
+/// Read what changed in My files, on the computers and in Photos, and nothing
+/// else: what an action has to know. `ahead` is up to where that was done
+/// before; the cursors of the index itself stay, so that the next [`update`]
+/// reads all of it again and what is left out here. `false` when Proton can
+/// no longer say.
+pub(crate) async fn changes(
+    client: &ProtonDriveClient,
+    index: &mut Index,
+    ahead: &mut Option<Cursors>,
+    report: Report<'_>,
+) -> Result<bool> {
+    let scan = &Scanner::new(client, report);
+    scan.at(Stage::Changes, 0, None);
+    let cursors = ahead.clone().unwrap_or_else(|| index.cursors.clone());
+    if cursors.is_empty() {
+        return Ok(false);
+    }
+    let polls = cursors.into_iter().map(|(volume, cursor)| async move {
+        let (volume, cursor) = (VolumeId::new(volume), DriveEventId::new(cursor));
+        retry(&DEFAULT_RETRY_DELAYS, ProtonError::is_retriable, || {
+            scan.poll(&volume, Some(&cursor))
+        })
+        .await
+        .map(|poll| (volume.as_str().to_owned(), poll))
+    });
+    let polls = match try_join_all(polls).await {
+        Ok(polls) => polls,
+        Err(error) if is_local(&error) => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    if polls.iter().any(|(_, poll)| poll.gap) {
+        return Ok(false);
+    }
+    let mut touched = Vec::new();
+    let mut read = Vec::with_capacity(polls.len());
+    for (volume, poll) in polls {
+        read.push((volume, poll.cursor.as_str().to_owned()));
+        touched.extend(poll.touched);
+    }
+    scan.settle(index, &touched).await?;
+    *ahead = Some(read);
+    Ok(true)
+}
+
 /// Read what changed since `index` was made. `None` when Proton can no longer
 /// say, and the whole Drive has to be read again.
 pub(crate) async fn update(
@@ -661,7 +710,6 @@ pub(crate) async fn update(
         } else if let Some(top) = &known_photos
             && uid(top).is_some_and(|top| top.volume_id == volume)
         {
-            index.remove_root(PHOTOS_TRASH);
             scan.apply_photos(&mut index, top, &poll.touched).await?;
         }
     }
@@ -676,17 +724,22 @@ pub(crate) async fn update(
 }
 
 /// Read what finding duplicates needs. Hands out the index now and then, so
-/// that a stop loses little of the work.
+/// that a stop loses little of the work. `false` when it ended early because
+/// something else is `wanted` first.
 pub(crate) async fn compare(
     client: &ProtonDriveClient,
     index: &mut Index,
     report: Report<'_>,
     keep: impl Fn(&Index),
-) -> Result<()> {
-    let wanted: Vec<NodeUid> = index.to_compare().iter().filter_map(|id| uid(id)).collect();
-    let total = Some(wanted.len() as u64);
+    wanted: impl Fn() -> bool,
+) -> Result<bool> {
+    let files: Vec<NodeUid> = index.to_compare().iter().filter_map(|id| uid(id)).collect();
+    let total = Some(files.len() as u64);
     let mut done = 0;
-    for (n, batch) in wanted.chunks(COMPARE_BATCH).enumerate() {
+    for (n, batch) in files.chunks(COMPARE_BATCH).enumerate() {
+        if wanted() {
+            return Ok(false);
+        }
         report(Progress {
             stage: Stage::Comparing,
             items: done,
@@ -713,5 +766,5 @@ pub(crate) async fn compare(
             keep(index);
         }
     }
-    Ok(())
+    Ok(true)
 }

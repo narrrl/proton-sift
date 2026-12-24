@@ -10,6 +10,7 @@ import io.narl.protonsift.ui.DuplicatesPage
 import io.narl.protonsift.ui.Field
 import io.narl.protonsift.ui.MapPage
 import io.narl.protonsift.ui.OverviewPage
+import io.narl.protonsift.ui.QueueCard
 import io.narl.protonsift.ui.SignInScreen
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -27,6 +28,7 @@ import uniffi.sift_bridge.Overview
 import uniffi.sift_bridge.Place
 import uniffi.sift_bridge.PlaceKind
 import uniffi.sift_bridge.Question
+import uniffi.sift_bridge.Queue
 import uniffi.sift_bridge.SignIn
 import uniffi.sift_bridge.Usage
 
@@ -125,5 +127,26 @@ class ScreensTest {
         compose.onNodeWithText("Delete for good").performClick()
         compose.onNodeWithText("Cancel").performClick()
         assertEquals(listOf(true, false), answers)
+    }
+
+    @Test fun whatWaitsBlocksNothingAndCanBeTriedAgain() {
+        val pressed = mutableListOf<String>()
+        val queue = mutableStateOf(Queue("Moving 3 items to the trash", "Moved 2 items to the trash.", true, "", false))
+        compose.setContent {
+            Column {
+                QueueCard(queue.value, true, { pressed += "undo" }, { pressed += "close" }, { pressed += "again" },
+                    { pressed += "leave" })
+            }
+        }
+        compose.onNodeWithText("Moving 3 items to the trash").assertExists()
+        compose.onNodeWithText("Try again").assertDoesNotExist()
+        compose.onNodeWithText("Undo").performClick()
+
+        queue.value = Queue("Moving 3 items to the trash", "", false, "Proton can’t be reached.", true)
+        compose.onNodeWithText("Undo").assertDoesNotExist()
+        compose.onNodeWithText("Proton can’t be reached.").assertExists()
+        // Not while the last try still runs.
+        compose.onNodeWithText("Try again").assertIsNotEnabled()
+        assertEquals(listOf("undo"), pressed)
     }
 }

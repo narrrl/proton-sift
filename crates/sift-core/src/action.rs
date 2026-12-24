@@ -5,7 +5,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::duplicates::content;
 use crate::format::{count, human_bytes};
-use crate::{Entry, Id, Index, Root, RootKind};
+use crate::{Entry, Id, Index, Kind, Root, RootKind, Total};
+use zeroize::Zeroize as _;
 
 /// A change to the Drive.
 #[derive(Clone)]
@@ -51,6 +52,22 @@ pub struct Question {
     pub permanent: bool,
 }
 
+/// What people saw of something when they decided about it.
+#[derive(Clone)]
+pub struct Seen {
+    pub name: String,
+    parent: Option<Id>,
+    revision: Option<Option<String>>,
+    pub total: Total,
+}
+
+/// Like the index, it takes the name with it.
+impl Drop for Seen {
+    fn drop(&mut self) {
+        self.name.zeroize();
+    }
+}
+
 /// Something an action left alone.
 #[derive(Clone)]
 pub struct Skipped {
@@ -65,6 +82,15 @@ pub struct Outcome {
     pub done: Vec<Id>,
     pub bytes: u64,
     pub skipped: Vec<Skipped>,
+}
+
+impl Outcome {
+    /// Take in what a later action of the same kind did.
+    pub fn add(&mut self, more: Self) {
+        self.done.extend(more.done);
+        self.bytes += more.bytes;
+        self.skipped.extend(more.skipped);
+    }
 }
 
 /// Files with the same content, some of which go to the trash.
@@ -150,6 +176,37 @@ impl Action {
     /// Whether an undo can bring it back from the trash.
     pub fn can_undo(&self) -> bool {
         matches!(self, Self::Trash(_) | Self::TrashCopies(_))
+    }
+
+    /// What it is about.
+    pub fn ids(&self) -> &[Id] {
+        match self {
+            Self::Trash(ids) | Self::TrashCopies(ids) | Self::Restore(ids) | Self::Delete(ids) => {
+                ids
+            }
+            Self::DeleteVersions { file: id, .. }
+            | Self::RemoveComputer(id)
+            | Self::Rename { id, .. }
+            | Self::CreateFolder { parent: id, .. }
+            | Self::Move { id, .. } => std::slice::from_ref(id),
+        }
+    }
+
+    /// Several actions that are not done yet, in words.
+    pub fn doing<'a>(actions: impl IntoIterator<Item = &'a Self>) -> Option<String> {
+        let (mut items, mut only_trash) = (0, true);
+        for action in actions {
+            items += action.ids().len() as u64;
+            only_trash &= action.can_undo();
+        }
+        match (items, only_trash) {
+            (0, _) => None,
+            (_, true) => Some(format!(
+                "Moving {} to the trash",
+                count(items, "item", "items")
+            )),
+            _ => Some(format!("Changing {}", count(items, "item", "items"))),
+        }
     }
 
     /// What was done, in words.
@@ -343,22 +400,118 @@ impl Index {
             .collect()
     }
 
-    /// Whether something is still what it was in the index that people
-    /// decided by. The error says what is different.
-    pub fn still_as(&self, seen: &Self, id: &str) -> Result<(), &'static str> {
-        let (Some(then), Some(now)) = (seen.get(id), self.get(id)) else {
+    /// What these are now, to compare with later.
+    pub fn seen(&self, ids: &[Id]) -> HashMap<Id, Seen> {
+        ids.iter()
+            .filter_map(|id| {
+                let entry = self.get(id)?;
+                let seen = Seen {
+                    name: self.name_of(id),
+                    parent: entry.parent.clone(),
+                    revision: entry.file().map(|file| file.revision.clone()),
+                    total: self.total(id),
+                };
+                Some((id.clone(), seen))
+            })
+            .collect()
+    }
+
+    /// Whether something is still what it was when people decided about it.
+    /// The error says what is different.
+    pub fn still_as(&self, then: &Seen, id: &str) -> Result<(), &'static str> {
+        let Some(now) = self.get(id) else {
             return Err("It is gone.");
         };
         if then.parent != now.parent {
             return Err("It was moved meanwhile.");
         }
-        if then.file().map(|file| &file.revision) != now.file().map(|file| &file.revision) {
+        if then.revision.as_ref() != now.file().map(|file| &file.revision) {
             return Err("It changed meanwhile.");
         }
-        if now.is_folder() && seen.total(id) != self.total(id) {
+        if now.is_folder() && then.total != self.total(id) {
             return Err("Its content changed meanwhile.");
         }
         Ok(())
+    }
+
+    /// What goes along with these photos, such as the video of a live photo.
+    pub fn parts_of(&self, ids: &[Id]) -> Vec<Id> {
+        let chosen: HashSet<&Id> = ids.iter().collect();
+        self.entries()
+            .filter(|entry| {
+                let photo = entry.file().and_then(|file| file.companion_of.as_ref());
+                photo.is_some_and(|photo| chosen.contains(photo)) && !chosen.contains(&entry.id)
+            })
+            .map(|entry| entry.id.clone())
+            .collect()
+    }
+
+    /// Show an action that still waits as if it was done, where people would
+    /// otherwise choose the same things again.
+    pub fn expect(&mut self, action: &Action, now: i64) {
+        match action {
+            Action::Trash(ids) => {
+                let mut ids = self.topmost(ids);
+                ids.extend(self.parts_of(&ids));
+                self.to_trash(&ids, now);
+            }
+            Action::TrashCopies(ids) => {
+                let (sets, _) = self.copy_sets(ids);
+                let ids: Vec<Id> = sets.into_iter().flat_map(|set| set.trash).collect();
+                let mut ids = self.topmost(&ids);
+                ids.extend(self.parts_of(&ids));
+                self.to_trash(&ids, now);
+            }
+            Action::Restore(ids) | Action::Delete(ids) => {
+                for id in ids {
+                    if self.in_trash(id) {
+                        self.remove(id);
+                    }
+                }
+            }
+            Action::DeleteVersions { .. }
+            | Action::RemoveComputer(_)
+            | Action::Rename { .. }
+            | Action::CreateFolder { .. }
+            | Action::Move { .. } => {}
+        }
+    }
+
+    pub fn in_trash(&self, id: &str) -> bool {
+        self.root_of(id)
+            .is_some_and(|root| matches!(root.kind, RootKind::Trash | RootKind::PhotosTrash))
+    }
+
+    /// Put things in the trash they belong to, as Proton does: a folder there
+    /// has a size and no list of its content.
+    pub fn to_trash(&mut self, ids: &[Id], now: i64) {
+        // All of them first. Each change makes the sums start over.
+        let moved: Vec<(Id, Option<Entry>)> = ids
+            .iter()
+            .filter(|id| self.item(id).is_some_and(|item| item.can_trash))
+            .map(|id| (id.clone(), self.trashed(id, now)))
+            .collect();
+        for (id, entry) in moved {
+            self.remove(&id);
+            if let Some(entry) = entry {
+                self.insert(entry);
+            }
+        }
+    }
+
+    fn trashed(&self, id: &str, now: i64) -> Option<Entry> {
+        let kind = match self.root_of(id)?.kind {
+            RootKind::Photos => RootKind::PhotosTrash,
+            _ => RootKind::Trash,
+        };
+        let trash = self.roots().iter().find(|root| root.kind == kind)?;
+        let mut entry = self.get(id)?.clone();
+        entry.parent = Some(trash.id.clone());
+        entry.trashed = Some(now);
+        if let Kind::Folder { unlisted } = &mut entry.kind {
+            *unlisted = self.total(id).bytes;
+        }
+        Some(entry)
     }
 
     /// Sort out which copies may go. Every set keeps at least one, and what
@@ -590,31 +743,75 @@ mod tests {
 
     #[test]
     fn what_changed_since_is_not_touched() {
-        let seen = drive();
-        assert!(
-            ["a", "b", "c", "d"]
-                .iter()
-                .all(|id| seen.still_as(&seen, id).is_ok())
-        );
+        let then = drive();
+        let seen = then.seen(&ids(&["a", "b", "c", "d", "gone"]));
+        assert_eq!(seen.len(), 4);
+        let same = |now: &Index, id: &str| now.still_as(&seen[id], id).is_ok();
+        assert!(["a", "b", "c", "d"].iter().all(|id| same(&then, id)));
 
-        let mut now = seen.clone();
+        let mut now = then.clone();
         now.insert(file("new", "b", 1));
-        assert!(now.still_as(&seen, "a").is_err());
-        assert!(now.still_as(&seen, "c").is_ok());
+        assert!(!same(&now, "a"));
+        assert!(same(&now, "c"));
 
-        let mut now = seen.clone();
+        let mut now = then.clone();
         let mut edited = copy("c", "b");
         if let Kind::File(info) = &mut edited.kind {
             info.revision = Some("2".into());
         }
         now.insert(edited);
-        assert!(now.still_as(&seen, "c").is_err());
+        assert!(!same(&now, "c"));
 
-        let mut now = seen.clone();
+        let mut now = then.clone();
         now.insert(copy("c", "a"));
-        assert!(now.still_as(&seen, "c").is_err());
+        assert!(!same(&now, "c"));
         now.remove("c");
-        assert!(now.still_as(&seen, "c").is_err());
+        assert!(!same(&now, "c"));
+    }
+
+    #[test]
+    fn what_waits_already_looks_done() {
+        let before = drive();
+        let mut index = before.clone();
+        let trash = Action::Trash(ids(&["b", "c"]));
+        index.expect(&trash, 5);
+        assert_eq!(index.total("a").files, 0);
+        assert!(index.in_trash("b") && index.get("c").is_none());
+        assert_eq!(index.get("b").unwrap().trashed, Some(5));
+        assert_eq!(index.total("b").bytes, before.total("b").bytes);
+        assert_eq!(index.total("trash").bytes, 7 + before.total("b").bytes);
+        // A second click finds nothing.
+        assert!(!index.item("b").unwrap().can_trash);
+        let again = index.entries().count();
+        index.expect(&trash, 6);
+        assert_eq!(index.entries().count(), again);
+        assert_eq!(index.get("b").unwrap().trashed, Some(5));
+
+        // Undone, it is read from Proton again.
+        index.expect(&Action::Restore(ids(&["b", "a"])), 7);
+        assert!(index.get("b").is_none() && index.get("a").is_some());
+
+        // One copy still stays while the other one waits.
+        let mut index = drive();
+        index.expect(&Action::TrashCopies(ids(&["c"])), 5);
+        assert!(index.in_trash("c"));
+        index.expect(&Action::TrashCopies(ids(&["d"])), 5);
+        assert!(!index.in_trash("d"));
+    }
+
+    #[test]
+    fn waiting_actions_are_counted_together() {
+        let trash = Action::Trash(ids(&["a", "c"]));
+        assert_eq!(Action::doing([]), None);
+        assert_eq!(
+            Action::doing([&trash, &trash]).unwrap(),
+            "Moving 4 items to the trash"
+        );
+        let restore = Action::Restore(ids(&["t"]));
+        assert_eq!(
+            Action::doing([&trash, &restore]).unwrap(),
+            "Changing 3 items"
+        );
     }
 
     #[test]

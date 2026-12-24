@@ -7,5 +7,6 @@ First public release, for Android, iOS, Linux and Windows.
 - Overview, space map, big chunks and computers show where the space in your Proton Drive went.
 - Duplicates finds files and whole folders with the same content without downloading them.
 - Clean up: move things to the trash with an undo, go through the trash, delete older versions, and create, rename and move folders.
+- Changes wait in a queue: choose the next thing while Sift works on the last one, and undo everything it moved to the trash at once.
 - Sift reads the latest state before each change and leaves alone what was changed since you looked. One copy of each duplicate always stays.
 - The index is one encrypted file with its key in the system's key store. Lock, erase or sign out at any time.

@@ -12,6 +12,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.sift_bridge.Action
 import uniffi.sift_bridge.BigChunk
 import uniffi.sift_bridge.Crumb
@@ -19,9 +20,9 @@ import uniffi.sift_bridge.Duplicates
 import uniffi.sift_bridge.EmptyFolders
 import uniffi.sift_bridge.Item
 import uniffi.sift_bridge.MapTile
-import uniffi.sift_bridge.Outcome
 import uniffi.sift_bridge.Overview
 import uniffi.sift_bridge.Question
+import uniffi.sift_bridge.Queue
 import uniffi.sift_bridge.ScanListener
 import uniffi.sift_bridge.Sift
 import uniffi.sift_bridge.SiftException
@@ -50,6 +51,8 @@ internal class Shown(
 /** An action that waits for an answer. */
 internal class Asked(val action: Action, val question: Question)
 
+internal val NOTHING_WAITS = Queue("", "", false, "", false)
+
 internal data class Scanning(val text: String = "Starting", val fraction: Float = -1f)
 
 internal class SiftModel(app: Application) : AndroidViewModel(app) {
@@ -69,8 +72,14 @@ internal class SiftModel(app: Application) : AndroidViewModel(app) {
     /** The question on screen. */
     var asked by mutableStateOf<Asked?>(null)
         private set
-    /** What the last action did, until it is closed. */
-    var outcome by mutableStateOf<Outcome?>(null)
+    /** The actions that wait, and what was done. */
+    var queue by mutableStateOf(NOTHING_WAITS)
+        private set
+    /** Whether waiting actions are being done. */
+    var working by mutableStateOf(false)
+        private set
+    /** An answer that is not about an action. */
+    var notice by mutableStateOf<String?>(null)
     /** The file chosen on the map. */
     var chosen by mutableStateOf<String?>(null)
     /** What is on its way to another folder. */
@@ -85,6 +94,8 @@ internal class SiftModel(app: Application) : AndroidViewModel(app) {
     private var secrets: KeystoreSecretStore? = null
     private var leaving: Job? = null
     private var leftAt = 0L
+    /** So that an older state never replaces a newer one. */
+    private val inOrder = Dispatchers.IO.limitedParallelism(1)
 
     init { start() }
 
@@ -138,7 +149,6 @@ internal class SiftModel(app: Application) : AndroidViewModel(app) {
 
     /** Do it, after a question where one is needed. */
     fun ask(action: Action) {
-        if (scanning != null) return
         val question = sift?.question(action)
         if (question == null) perform(action) else asked = Asked(action, question)
     }
@@ -149,19 +159,47 @@ internal class SiftModel(app: Application) : AndroidViewModel(app) {
         if (yes && action != null) perform(action)
     }
 
-    fun undo() {
-        val ids = outcome?.undo.orEmpty()
-        if (scanning == null && ids.isNotEmpty()) perform(Action.Restore(ids))
-    }
-
     private fun perform(action: Action) {
-        outcome = null
         chosen = null
         if (action is Action.Move) moving = null
-        work { sift, listener ->
-            val done = sift.act(action, listener)
-            viewModelScope.launch { if (screen == Screen.Open) outcome = done }
+        change { it.add(action) }
+    }
+
+    fun undo() = change { it.undo() }
+
+    fun dismiss() = change { it.dismiss() }
+
+    fun forgetWaiting() = change { it.forgetWaiting() }
+
+    fun tryAgain() = change {}
+
+    /** Change what waits, show it at once, and see that it gets done. */
+    private fun change(what: (Sift) -> Unit) {
+        val sift = sift ?: return
+        notice = null
+        viewModelScope.launch {
+            withContext(inOrder) { runCatching { what(sift) } }.onFailure { problem = said(it) }
+            refresh(sift)
+            if (working || screen != Screen.Open) return@launch
+            working = true
+            var failed = false
+            do {
+                val step = withContext(Dispatchers.IO) { runCatching { sift.work() } }
+                refresh(sift)
+                // Something new can have been added since it failed. That is
+                // worth one more try.
+                val again = if (step.isSuccess) step.getOrThrow() else !failed && !queue.paused
+                failed = step.isFailure
+            } while (screen == Screen.Open && (again || !failed && queue.waiting.isNotEmpty()))
+            working = false
         }
+    }
+
+    private suspend fun refresh(sift: Sift) {
+        val (queue, found) = withContext(inOrder) { sift.queue() to read(sift) }
+        if (screen != Screen.Open) return
+        this.queue = queue
+        found?.let(::show)
     }
 
     /** Look for older versions of a file, and ask whether they can go. */
@@ -169,7 +207,7 @@ internal class SiftModel(app: Application) : AndroidViewModel(app) {
         val found = need().findVersions(file)
         ({
             if (screen == Screen.Open) {
-                if (found == null) outcome = Outcome("This file has no older versions.", emptyList()) else ask(found)
+                if (found == null) notice = "This file has no older versions." else ask(found)
             }
         })
     }
@@ -191,15 +229,13 @@ internal class SiftModel(app: Application) : AndroidViewModel(app) {
                     scanning = scanning?.let { Scanning(text, fraction) }
                 }
             }
-            val failure = withContext(Dispatchers.IO) {
-                // What is known already shows while the scan runs.
-                read(sift)?.let(::show)
-                runCatching { run(sift, listener) }.exceptionOrNull()
-            }
+            // What is known already shows while the scan runs.
+            refresh(sift)
+            val failure = withContext(Dispatchers.IO) { runCatching { run(sift, listener) }.exceptionOrNull() }
             scanning = null
             if (screen != Screen.Open) return@launch
             if (failure != null && failure !is SiftException.Stopped) problem = said(failure)
-            withContext(Dispatchers.IO) { read(sift) }?.let(::show)
+            refresh(sift)
         }
     }
 
@@ -211,13 +247,9 @@ internal class SiftModel(app: Application) : AndroidViewModel(app) {
     }.getOrNull()
 
     private fun show(found: Shown) {
-        viewModelScope.launch {
-            // Not after a lock that came in between.
-            if (screen != Screen.Open) return@launch
-            shown = found
-            // The folder on the map can be gone after an update.
-            if (folder?.let(::trail)?.isEmpty() == true) folder = null
-        }
+        shown = found
+        // The folder on the map can be gone after an update, or in the trash.
+        if (folder?.let { sift?.item(it) } == null) folder = null
     }
 
     fun map(width: Float, height: Float): List<MapTile> = sift?.map(folder, width, height).orEmpty()
@@ -237,7 +269,8 @@ internal class SiftModel(app: Application) : AndroidViewModel(app) {
         shown = null
         folder = null
         asked = null
-        outcome = null
+        queue = NOTHING_WAITS
+        notice = null
         chosen = null
         moving = null
         flipped = emptySet()
@@ -262,12 +295,16 @@ internal class SiftModel(app: Application) : AndroidViewModel(app) {
         act { need().signOut(); ({ screen = Screen.SigningIn(SignIn.Done) }) }
     }
 
-    /** The app left the screen. It locks a minute later. */
+    /**
+     * The app left the screen. It locks a minute later, or once what waits is
+     * done, which does not take much longer.
+     */
     fun left() {
         if (SystemPresence.asking) return
         leftAt = SystemClock.elapsedRealtime()
         leaving = viewModelScope.launch {
             delay(GRACE)
+            withTimeoutOrNull(GRACE) { while (working) delay(500) }
             lock()
         }
     }

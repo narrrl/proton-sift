@@ -15,12 +15,11 @@ publish = false
 [dev-dependencies]
 sift-core = { path = "../crates/sift-core" }
 sift-drive = { path = "../crates/sift-drive" }
-# `axion` itself once its main branch is on SDK 0.18.
-psh-conformance = { path = "../../wt-0.18/axion/crates/psh-conformance" }
+psh-conformance = { path = "../../axion/crates/psh-conformance" }
 proton-drive-rs = "0.18"
 proton-sdk = "0.18"
 tempfile = "3"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "std"] }
 
 [profile.dev.package."*"]

@@ -1,18 +1,42 @@
 import SwiftUI
 
-/// What the last action did.
-struct Said: View {
+/// What waits, and what was done. People can go on meanwhile.
+struct Waiting: View {
     let model: SiftModel
 
     var body: some View {
-        if let outcome = model.outcome {
+        let queue = model.queue
+        if let notice = model.notice { said(notice) { model.notice = nil } }
+        if !queue.waiting.isEmpty {
             Card {
-                Text(outcome.said)
-                HStack(spacing: 20) {
-                    Spacer()
-                    if !outcome.undo.isEmpty { Button("Undo") { model.undo() }.disabled(!model.idle) }
-                    Button("Close") { model.outcome = nil }
-                }
+                if !queue.paused { ProgressView().progressViewStyle(.linear) }
+                Text(queue.waiting)
+                if queue.paused {
+                    Problem(text: queue.problem)
+                    HStack(spacing: 20) {
+                        Spacer()
+                        Button("Leave as it was") { model.forgetWaiting() }
+                        Button("Try again") { model.tryAgain() }
+                    }
+                    .disabled(model.working)
+                } else { Note("You can go on meanwhile.") }
+            }
+        }
+        if !queue.paused && !queue.problem.isEmpty { said(queue.problem) { model.dismiss() } }
+        if !queue.said.isEmpty {
+            said(queue.said, undo: queue.canUndo ? { model.undo() } : nil) { model.dismiss() }
+        }
+    }
+
+    private func said(
+        _ text: String, undo: (() -> Void)? = nil, close: @escaping () -> Void
+    ) -> some View {
+        Card {
+            Text(text)
+            HStack(spacing: 20) {
+                Spacer()
+                if let undo { Button("Undo", action: undo) }
+                Button("Close", action: close)
             }
         }
     }
@@ -35,7 +59,7 @@ struct ItemBar: View {
                     Button("Move here") {
                         if let folder = model.folder { model.ask(.move(id: moving, to: folder)) }
                     }
-                    .disabled(!model.idle || !(model.folder.map { model.canMove(moving, to: $0) } ?? false))
+                    .disabled(!(model.folder.map { model.canMove(moving, to: $0) } ?? false))
                     Button("Cancel") { model.moving = nil }
                 }
             }
@@ -48,7 +72,6 @@ struct ItemBar: View {
                 Spacer()
                 if item.canHold || item.canChange || item.canTrash || item.computer {
                     Menu { actions(item) } label: { Label("Manage", systemImage: "slider.horizontal.3") }
-                        .disabled(!model.idle)
                 }
             }
             .alert(naming == .rename ? "Rename" : "New folder", isPresented: isNaming) {
@@ -124,7 +147,7 @@ struct ChunksPage: View {
                         Note("and \(empty.ids.count - empty.examples.count) more")
                     }
                 }
-                Button("Move to trash") { model.ask(.trash(ids: empty.ids)) }.disabled(!model.idle)
+                Button("Move to trash") { model.ask(.trash(ids: empty.ids)) }
             }
         }
     }
@@ -150,8 +173,8 @@ private struct ChunkRow: View {
                     Button("Look inside") { model.enter(chunk.id) }
                 }
                 switch chunk.offer {
-                case .trash: Button("Move to trash") { model.ask(.trash(ids: [chunk.id])) }.disabled(!model.idle)
-                case .versions: Button("Older versions") { model.findVersions(chunk.id) }.disabled(!model.idle)
+                case .trash: Button("Move to trash") { model.ask(.trash(ids: [chunk.id])) }
+                case .versions: Button("Older versions") { model.findVersions(chunk.id) }.disabled(model.busy)
                 case .openTrash: Button("Open trash") { model.tab = .trash }
                 case .look: EmptyView()
                 }
@@ -170,13 +193,13 @@ struct DuplicatesPage: View {
             Text(duplicates.summary)
             if duplicates.unread {
                 Note("Sift asks Proton for the checksums of these files. It does not download them. You can stop at any time and go on later.")
-                Button("Compare files") { model.compare() }.buttonStyle(.pill).disabled(!model.idle)
+                Button("Compare files") { model.compare() }.buttonStyle(.pill).disabled(model.scanning != nil)
             }
             if !ticked.isEmpty {
                 Button(ticked.count == 1 ? "Move 1 copy to the trash" : "Move \(ticked.count) copies to the trash") {
                     model.ask(.trashCopies(ids: ticked))
                 }
-                .buttonStyle(.pill).disabled(!model.idle)
+                .buttonStyle(.pill)
             }
         }
         ForEach(duplicates.sets, id: \.copies.first?.id) { DuplicateCard(model: model, set: $0) }
@@ -234,7 +257,7 @@ struct TrashList: View {
             Text(trash.summary)
             if !trash.all.isEmpty {
                 Button("Empty trash", role: .destructive) { model.ask(.delete(ids: trash.all)) }
-                    .foregroundStyle(Palette.danger).disabled(!model.idle)
+                    .foregroundStyle(Palette.danger)
             }
         }
         if !trash.items.isEmpty {
@@ -257,7 +280,6 @@ struct TrashList: View {
                 Button("Restore") { model.ask(.restore(ids: [item.id])) }
                 Button("Delete") { model.ask(.delete(ids: [item.id])) }
             }
-            .disabled(!model.idle)
         }
     }
 }

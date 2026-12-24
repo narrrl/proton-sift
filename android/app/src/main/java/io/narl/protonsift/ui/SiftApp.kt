@@ -20,7 +20,7 @@ import io.narl.protonsift.SiftModel
 
 @Composable
 internal fun SiftApp(model: SiftModel) {
-    KeepScreenOn(model.scanning != null)
+    KeepScreenOn(model.scanning != null || model.working)
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         when (val screen = model.screen) {
             Screen.Starting -> Page {
