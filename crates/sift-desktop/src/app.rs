@@ -2,8 +2,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use iced::widget::{
-    Column, Row, Space, button, center, column, container, pin, progress_bar, responsive, row,
-    scrollable, stack, text, text_input,
+    Column, Row, Space, button, center, column, container, mouse_area, pin, progress_bar,
+    responsive, row, scrollable, stack, text, text_input,
 };
 use iced::{Alignment, Element, Length, Subscription, Task, Theme, keyboard, mouse, window};
 use proton_auth_rs::browser_captcha;
@@ -225,14 +225,14 @@ impl App {
                 _ => Screen::Open,
             };
             app.page = match name {
-                "map" | "folder" => Page::Map,
+                "map" | "folder" | "select" => Page::Map,
                 "chunks" | "queue" => Page::Chunks,
                 "duplicates" => Page::Duplicates,
                 "computers" => Page::Computers,
                 "trash" | "question" => Page::Trash,
                 _ => Page::Overview,
             };
-            if name == "folder" {
+            if name == "folder" || name == "select" {
                 let index = app.shown.as_ref().map(|shown| &shown.index);
                 app.at = index.and_then(|index| {
                     Some(
@@ -244,6 +244,11 @@ impl App {
                             .clone(),
                     )
                 });
+            }
+            if name == "select"
+                && let (Some(shown), Some(at)) = (&app.shown, &app.at)
+            {
+                app.manage.pick_for_demo(&shown.index, at);
             }
             if name == "queue" {
                 app.manage.wait_for_demo(app.shown.as_ref());
@@ -379,15 +384,19 @@ impl App {
             self.manage.queue = engine.queue();
         }
         let index = self.engine.as_ref().and_then(|e| e.index().ok()).flatten();
-        self.shown = index.map(Shown::new);
-        // The folder on the map can be gone after an update.
-        let still = |id: &Id| {
-            self.shown
-                .as_ref()
-                .is_some_and(|s| s.index.get(id).is_some())
-        };
-        if !self.at.as_ref().is_some_and(still) {
-            self.at = None;
+        let before = std::mem::replace(&mut self.shown, index.map(Shown::new));
+        // The folder on the map can be gone after an update, or in the trash.
+        if let (Some(at), Some(before)) = (&self.at, before) {
+            let way = before.index.trail(at).into_iter().map(|(id, _)| id);
+            let way: Vec<Id> = way.collect();
+            let next = self.shown.as_ref().and_then(|s| s.index.nearest(&way));
+            if next != self.at {
+                self.at = next;
+                self.manage.left_item();
+            }
+        }
+        if let Some(shown) = &self.shown {
+            self.manage.keep_picked(&shown.index);
         }
     }
 
@@ -929,17 +938,14 @@ impl App {
                 (depth < here).then_some(Message::Enter(Some(id))),
             ));
         }
+        let can_pick = self.at.as_ref().and_then(|at| index.item(at));
+        let can_pick = can_pick.is_some_and(|item| item.can_pick);
         let map = responsive(move |size| {
             let tiles = index.map(self.at.as_deref(), size.width, size.height);
             if tiles.is_empty() {
                 return center(note("Nothing in here uses space.")).into();
             }
-            stack(
-                tiles
-                    .into_iter()
-                    .map(|t| tile(t, self.manage.item.as_ref())),
-            )
-            .into()
+            stack(tiles.into_iter().map(|t| tile(t, &self.manage, can_pick))).into()
         });
         column![self.heading()]
             .push(self.error_line())
@@ -1086,7 +1092,7 @@ fn crumb<'a>(name: String, enter: Option<Message>) -> Element<'a, Message> {
         .into()
 }
 
-fn tile<'a>(tile: Tile, chosen: Option<&Id>) -> Element<'a, Message> {
+fn tile<'a>(tile: Tile, manage: &Manage, can_pick: bool) -> Element<'a, Message> {
     const GAP: f32 = 2.0;
     let rect = tile.rect;
     let (width, height) = ((rect.width - GAP).max(1.0), (rect.height - GAP).max(1.0));
@@ -1103,30 +1109,38 @@ fn tile<'a>(tile: Tile, chosen: Option<&Id>) -> Element<'a, Message> {
         }
         label
     });
-    let look = if tile.folder {
-        design::folder_tile
-    } else if tile.id.is_some() && tile.id.as_ref() == chosen {
-        design::chosen_tile
-    } else {
-        design::file_tile
+    let look = match (
+        tile.folder,
+        tile.id.as_ref().is_some_and(|id| manage.marks(id)),
+    ) {
+        (true, false) => design::folder_tile,
+        (true, true) => design::chosen_folder_tile,
+        (false, false) => design::file_tile,
+        (false, true) => design::chosen_tile,
     };
-    let press = tile.id.map(|id| {
-        if tile.folder {
-            Message::Enter(Some(id))
+    let pick = |id: &Id| Message::Manage(manage::Message::Pick(id.clone()));
+    let press = tile.id.as_ref().map(|id| {
+        if manage.picked.is_some() {
+            pick(id)
+        } else if tile.folder {
+            Message::Enter(Some(id.clone()))
         } else {
-            Message::Manage(manage::Message::Choose(Some(id)))
+            Message::Manage(manage::Message::Choose(Some(id.clone())))
         }
     });
-    pin(button(container(label).clip(true))
+    let hold = tile.id.as_ref().filter(|_| can_pick).map(pick);
+    let tile = button(container(label).clip(true))
         .on_press_maybe(press)
         .padding([4, 6])
         .width(width)
         .height(height)
         .clip(true)
-        .style(look))
-    .x(rect.x)
-    .y(rect.y)
-    .into()
+        .style(look);
+    let mut area = mouse_area(tile);
+    if let Some(hold) = hold {
+        area = area.on_right_press(hold);
+    }
+    pin(area).x(rect.x).y(rect.y).into()
 }
 
 /// A system that cannot ask at all leaves the credential store as the only

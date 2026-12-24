@@ -10,6 +10,7 @@ import io.narl.protonsift.ui.DuplicatesPage
 import io.narl.protonsift.ui.Field
 import io.narl.protonsift.ui.MapPage
 import io.narl.protonsift.ui.OverviewPage
+import io.narl.protonsift.ui.PickedBar
 import io.narl.protonsift.ui.QueueCard
 import io.narl.protonsift.ui.SignInScreen
 import org.junit.Assert.assertEquals
@@ -84,8 +85,8 @@ class ScreensTest {
             MapTile(null, false, "12 more", "1 MB", 200f, 0f, 100f, 100f))
         compose.setContent {
             Column {
-                MapPage(Shown(overview), "a", null, { listOf(Crumb("a", "laptop")) }, { _, _ -> tiles },
-                    enter = { pressed += it }, choose = { pressed += "chosen $it" }) {}
+                MapPage(Shown(overview), "a", null, null, { listOf(Crumb("a", "laptop")) }, { _, _ -> tiles },
+                    enter = { pressed += it }, choose = { pressed += "chosen $it" }, pick = {}, canPick = false) {}
             }
         }
         compose.onNodeWithText("12 more").assertHasNoClickAction()
@@ -93,6 +94,41 @@ class ScreensTest {
         compose.onNodeWithText("Films").performClick()
         compose.onNodeWithText("Drive").performClick()
         assertEquals(listOf("chosen iso", "inner", null), pressed)
+    }
+
+    @Test fun severalThingsOnTheMapArePickedAndGoTogether() {
+        val picked = mutableStateOf<Set<String>?>(null)
+        val entered = mutableListOf<String?>()
+        val asked = mutableListOf<Action>()
+        val tiles = listOf(MapTile("inner", true, "Films", "2 GB", 0f, 0f, 100f, 100f),
+            MapTile("iso", false, "a.iso", "1 GB", 100f, 0f, 100f, 100f))
+        compose.setContent {
+            Column {
+                MapPage(Shown(overview), "a", null, picked.value, { listOf(Crumb("a", "laptop")) }, { _, _ -> tiles },
+                    enter = { entered += it }, choose = {}, canPick = true, pick = {
+                        val now = picked.value.orEmpty()
+                        picked.value = if (it in now) now - it else now + it
+                    }) {
+                    picked.value?.let { PickedBar("${it.size} items", it, true, { asked += it }) { picked.value = null } }
+                }
+            }
+        }
+        val films = compose.onNodeWithText("Films")
+        val iso = compose.onNodeWithText("a.iso")
+        films.performTouchInput { longClick() }
+        films.assertIsSelected()
+        // Now a press picks, also on a folder, and holding never drops.
+        iso.assertIsNotSelected().performClick()
+        iso.performTouchInput { longClick() }
+        iso.assertIsSelected()
+        compose.onNodeWithText("Move to trash").performClick()
+        films.performClick()
+        iso.performClick()
+        compose.onNodeWithText("Move to trash").assertIsNotEnabled()
+        compose.onNodeWithText("Cancel").performClick()
+        films.performClick()
+        assertEquals(listOf<Action>(Action.Trash(listOf("inner", "iso"))), asked)
+        assertEquals(listOf<String?>("inner"), entered)
     }
 
     @Test fun oneCopyAlwaysStays() {

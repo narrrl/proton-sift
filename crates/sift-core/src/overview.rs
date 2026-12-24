@@ -79,6 +79,15 @@ impl Index {
         trail
     }
 
+    /// Where to go on when `way`, the trail of the open folder, may have
+    /// changed: to the last folder of it that is still in the same place of
+    /// the Drive. The next one up when the open one went to the trash.
+    pub fn nearest(&self, way: &[Id]) -> Option<Id> {
+        let start = way.first()?;
+        let still = |id: &&Id| self.root_of(id).is_some_and(|root| root.id == *start);
+        way.iter().rev().find(still).cloned()
+    }
+
     pub(crate) fn root_name(&self, root: &Root) -> String {
         match root.kind {
             RootKind::MyFiles => "My files".into(),

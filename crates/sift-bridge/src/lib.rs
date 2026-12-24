@@ -333,6 +333,9 @@ pub struct Item {
     pub can_trash: bool,
     pub can_change: bool,
     pub can_hold: bool,
+    /// Several things in this folder, or next to this file, can go to the
+    /// trash together.
+    pub can_pick: bool,
 }
 
 #[derive(Clone, uniffi::Record)]
@@ -593,7 +596,14 @@ impl Sift {
             can_trash: item.can_trash,
             can_change: item.can_change,
             can_hold: item.can_hold,
+            can_pick: item.can_pick,
         })
+    }
+
+    /// What was picked to go together, in words.
+    pub fn picked(&self, picked: Vec<String>) -> String {
+        let index = self.engine.index().ok().flatten();
+        index.map_or_else(String::new, |index| index.picked(&ids(picked)))
     }
 
     pub fn can_move(&self, id: String, to: String) -> bool {
@@ -711,6 +721,13 @@ impl Sift {
                 name,
             })
             .collect()
+    }
+
+    /// The folder to show when `way`, the ids of an earlier [`Sift::trail`],
+    /// may have changed. The next one up when the open one went to the trash.
+    pub fn nearest(&self, way: Vec<String>) -> Option<String> {
+        let index = self.engine.index().ok().flatten()?;
+        index.nearest(&ids(way)).map(|id| id.to_string())
     }
 
     /// What is worth cleaning up, best first. `now` is in seconds.

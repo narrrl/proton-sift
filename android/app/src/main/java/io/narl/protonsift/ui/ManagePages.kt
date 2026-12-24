@@ -92,9 +92,14 @@ internal fun ItemBar(model: SiftModel) {
         }
         return
     }
+    val picked = model.picked
+    if (picked != null) {
+        PickedBar(remember(picked, model.shown) { model.picked(picked) }, picked, idle, model::ask, model::stopPicking)
+        return
+    }
     val id = model.chosen ?: folder ?: return
     val item = remember(id, model.shown) { model.item(id) } ?: return
-    ItemActions(item, idle, model::ask, model::findVersions, { model.chosen = null; model.moving = it },
+    ItemActions(item, idle, model::ask, model::findVersions, model::startPicking, { model.chosen = null; model.moving = it },
         { naming = Naming.Rename(it) }, { naming = Naming.FolderIn(it) })
     naming?.let { asked ->
         val rename = asked is Naming.Rename
@@ -106,10 +111,23 @@ internal fun ItemBar(model: SiftModel) {
     }
 }
 
+/** What was picked on the map goes to the trash together. */
+@Composable
+internal fun PickedBar(said: String, picked: Set<String>, idle: Boolean, ask: (Action) -> Unit, stop: () -> Unit) =
+    Column {
+        Text(said, fontWeight = FontWeight.SemiBold)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button({ ask(Action.Trash(picked.toList())) }, enabled = idle && picked.isNotEmpty()) {
+                Text("Move to trash")
+            }
+            TextButton(stop) { Text("Cancel") }
+        }
+    }
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ItemActions(
-    item: Item, idle: Boolean, ask: (Action) -> Unit, versions: (String) -> Unit,
+    item: Item, idle: Boolean, ask: (Action) -> Unit, versions: (String) -> Unit, select: () -> Unit,
     move: (String) -> Unit, rename: (String) -> Unit, create: (String) -> Unit,
 ) = Column {
     Text(item.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -118,6 +136,7 @@ internal fun ItemActions(
     FlowRow(Modifier.offset(x = (-12).dp)) {
         @Composable
         fun offer(label: String, press: () -> Unit) = TextButton(press, enabled = idle) { Text(label) }
+        if (item.canPick) offer("Select", select)
         if (item.canHold) offer("New folder") { create(item.id) }
         if (item.canChange || item.computer) offer("Rename") { rename(item.id) }
         if (item.canChange) offer("Move") { move(item.id) }

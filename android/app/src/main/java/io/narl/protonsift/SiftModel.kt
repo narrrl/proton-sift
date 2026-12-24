@@ -82,6 +82,9 @@ internal class SiftModel(app: Application) : AndroidViewModel(app) {
     var notice by mutableStateOf<String?>(null)
     /** The file chosen on the map. */
     var chosen by mutableStateOf<String?>(null)
+    /** What was picked on the map to go together, or `null` when nothing is being picked. */
+    var picked by mutableStateOf<Set<String>?>(null)
+        private set
     /** What is on its way to another folder. */
     var moving by mutableStateOf<String?>(null)
     /** Copies whose tick was changed by hand. */
@@ -94,6 +97,8 @@ internal class SiftModel(app: Application) : AndroidViewModel(app) {
     private var secrets: KeystoreSecretStore? = null
     private var leaving: Job? = null
     private var leftAt = 0L
+    /** The folders down to the one on the map, itself included. */
+    private var way = emptyList<String>()
     /** So that an older state never replaces a newer one. */
     private val inOrder = Dispatchers.IO.limitedParallelism(1)
 
@@ -161,6 +166,7 @@ internal class SiftModel(app: Application) : AndroidViewModel(app) {
 
     private fun perform(action: Action) {
         chosen = null
+        picked = null
         if (action is Action.Move) moving = null
         change { it.add(action) }
     }
@@ -212,6 +218,26 @@ internal class SiftModel(app: Application) : AndroidViewModel(app) {
         })
     }
 
+    /** Pick several things on the map, starting with the chosen file. */
+    fun startPicking() {
+        picked = setOfNotNull(chosen)
+        chosen = null
+    }
+
+    fun stopPicking() { picked = null }
+
+    /** Pick this one too, or no longer. */
+    fun pick(id: String) {
+        if (picked == null) startPicking() else if (id in picked.orEmpty()) {
+            picked = picked.orEmpty() - id
+            return
+        }
+        picked = picked.orEmpty() + id
+    }
+
+    /** What was picked, in words. */
+    fun picked(ids: Set<String>): String = sift?.picked(ids.toList()).orEmpty()
+
     fun flip(copy: String) { flipped = if (copy in flipped) flipped - copy else flipped + copy }
 
     fun item(id: String): Item? = sift?.item(id)
@@ -249,7 +275,14 @@ internal class SiftModel(app: Application) : AndroidViewModel(app) {
     private fun show(found: Shown) {
         shown = found
         // The folder on the map can be gone after an update, or in the trash.
-        if (folder?.let { sift?.item(it) } == null) folder = null
+        val next = sift?.nearest(way)
+        if (next != folder) {
+            folder = next
+            chosen = null
+            picked = null
+        }
+        way = next?.let(::trail).orEmpty().map { it.id }
+        picked = picked?.filterTo(mutableSetOf()) { item(it)?.canTrash == true }
     }
 
     fun map(width: Float, height: Float): List<MapTile> = sift?.map(folder, width, height).orEmpty()
@@ -259,7 +292,9 @@ internal class SiftModel(app: Application) : AndroidViewModel(app) {
     /** Show a folder on the map, or the whole Drive. */
     fun enter(next: String?) {
         folder = next
+        way = next?.let(::trail).orEmpty().map { it.id }
         chosen = null
+        picked = null
         tab = Tab.Map
     }
 
@@ -268,10 +303,12 @@ internal class SiftModel(app: Application) : AndroidViewModel(app) {
     private fun closed(next: Screen) {
         shown = null
         folder = null
+        way = emptyList()
         asked = null
         queue = NOTHING_WAITS
         notice = null
         chosen = null
+        picked = null
         moving = null
         flipped = emptySet()
         tab = Tab.Overview

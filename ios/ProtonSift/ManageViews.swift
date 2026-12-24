@@ -63,6 +63,14 @@ struct ItemBar: View {
                     Button("Cancel") { model.moving = nil }
                 }
             }
+        } else if let picked = model.picked {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(model.said(ofPicked: picked)).font(.inter(15, semibold: true))
+                HStack(spacing: 20) {
+                    Button("Move to trash") { model.ask(.trash(ids: Array(picked))) }.disabled(picked.isEmpty)
+                    Button("Cancel") { model.stopPicking() }
+                }
+            }
         } else if let item = (model.chosen ?? model.folder).flatMap({ model.item($0) }) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
@@ -70,7 +78,7 @@ struct ItemBar: View {
                     Note(item.detail)
                 }
                 Spacer()
-                if item.canHold || item.canChange || item.canTrash || item.computer {
+                if item.canPick || item.canHold || item.canChange || item.canTrash || item.computer {
                     Menu { actions(item) } label: { Label("Manage", systemImage: "slider.horizontal.3") }
                 }
             }
@@ -83,6 +91,9 @@ struct ItemBar: View {
     }
 
     @ViewBuilder private func actions(_ item: Item) -> some View {
+        if item.canPick {
+            Button { model.startPicking() } label: { Label("Select", systemImage: "checkmark.circle") }
+        }
         if item.canHold {
             Button { start(.folder, item.id, "") } label: { Label("New folder", systemImage: "folder.badge.plus") }
         }

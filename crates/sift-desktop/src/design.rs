@@ -179,8 +179,17 @@ pub fn file_tile(theme: &Theme, status: button::Status) -> button::Style {
 }
 
 pub fn chosen_tile(theme: &Theme, status: button::Status) -> button::Style {
-    let mut style = file_tile(theme, status);
-    style.border.width = 2.0;
+    marked(theme, file_tile(theme, status))
+}
+
+pub fn chosen_folder_tile(theme: &Theme, status: button::Status) -> button::Style {
+    marked(theme, folder_tile(theme, status))
+}
+
+/// Unlike the frame of the tile under the pointer.
+fn marked(theme: &Theme, mut style: button::Style) -> button::Style {
+    style.border.width = 3.0;
+    style.border.color = theme.palette().text;
     style
 }
 
