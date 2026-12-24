@@ -1,10 +1,9 @@
 [workspace]
 members = ["crates/sift-core", "crates/sift-drive", "crates/sift-bridge", "crates/sift-desktop"]
 resolver = "3"
-# `vendor` holds a patched copy of a crates.io crate, applied by
-# .cargo/config.toml. `e2e` runs against a local Axion checkout, which CI and
-# release builds do not have.
-exclude = ["vendor", "e2e"]
+# `e2e` runs against a local Axion checkout, which CI and release builds do
+# not have.
+exclude = ["e2e"]
 
 [workspace.package]
 version = "0.1.1"
