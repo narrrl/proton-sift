@@ -4256,14 +4256,15 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "pgp"
-version = "0.23.0"
+version = "0.23.1"
+source = "git+https://github.com/narrrl/rpgp?rev=03c2eb395a1a0f3b9dc5d15d1f946358a546db75#03c2eb395a1a0f3b9dc5d15d1f946358a546db75"
 dependencies = [
  "aead",
  "aes 0.9.4",
  "aes-gcm",
  "aes-kw",
  "argon2",
- "base64 0.23.1",
+ "base64 0.22.1",
  "bitfields",
  "block-padding 0.4.2",
  "blowfish",
@@ -4534,9 +4535,9 @@ checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 
 [[package]]
 name = "proton-auth-rs"
-version = "0.7.1"
+version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "469250865f7e5b712a6c336c839a15327dc34e4a5d6fd6375b4ca5e463217b26"
+checksum = "bcec1a0271aad48782f84b40d3dcabfc7c7c1f4da7d12951abd3a8ad05a806bc"
 dependencies = [
  "apple-native-keyring-store",
  "dbus",
@@ -5450,7 +5451,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "sift-bridge"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "jni 0.21.1",
  "rustls-platform-verifier",
@@ -5464,7 +5465,7 @@ dependencies = [
 
 [[package]]
 name = "sift-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
  "zeroize",
@@ -5472,7 +5473,7 @@ dependencies = [
 
 [[package]]
 name = "sift-desktop"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "directories",
  "iced",
@@ -5490,7 +5491,7 @@ dependencies = [
 
 [[package]]
 name = "sift-drive"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "aes-gcm",
  "async-trait",

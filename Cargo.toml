@@ -1,13 +1,12 @@
 [workspace]
 members = ["crates/sift-core", "crates/sift-drive", "crates/sift-bridge", "crates/sift-desktop"]
 resolver = "3"
-# `vendor` holds a patched copy of a crates.io crate, applied by
-# .cargo/config.toml. `e2e` runs against a local Axion checkout, which CI and
-# release builds do not have.
-exclude = ["vendor", "e2e"]
+# `e2e` runs against a local Axion checkout, which CI and release builds do
+# not have.
+exclude = ["e2e"]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 rust-version = "1.96"
 license = "MIT"
@@ -19,7 +18,7 @@ sift-drive = { path = "crates/sift-drive" }
 proton-sdk = "0.18"
 proton-drive-rs = "0.18"
 proton-drive-tree-rs = "0.6"
-proton-auth-rs = "0.7.1"
+proton-auth-rs = "0.7.2"
 proton-base-rs = "0.2"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
