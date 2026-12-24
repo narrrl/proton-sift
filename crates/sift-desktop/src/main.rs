@@ -12,7 +12,7 @@ mod manage;
 
 use app::App;
 
-const USAGE: &str = "Usage: proton-sift [--demo [overview|map|folder|chunks|duplicates|computers|trash|question|sign-in|locked]]";
+const USAGE: &str = "Usage: proton-sift [--demo [overview|map|folder|chunks|duplicates|computers|trash|question|queue|sign-in|locked]]";
 
 fn main() -> iced::Result {
     let mut demo = None;
@@ -63,6 +63,8 @@ fn main() -> iced::Result {
     .window(iced::window::Settings {
         size: (1080.0, 760.0).into(),
         min_size: Some((560.0, 480.0).into()),
+        // What waits is finished first.
+        exit_on_close_request: false,
         #[cfg(target_os = "linux")]
         platform_specific: iced::window::settings::PlatformSpecific {
             application_id: "io.narl.proton-sift".into(),

@@ -6,7 +6,7 @@ mod common;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
-use common::{MARKER, PASSWORD, Setup, scan};
+use common::{MARKER, PASSWORD, Setup, act, scan};
 use sift_core::{Action, Id};
 
 #[derive(Clone, Default)]
@@ -41,8 +41,8 @@ async fn the_log_names_nothing() {
     let dir = setup.dir.path().to_owned();
     std::fs::remove_dir_all(&dir).unwrap();
     std::fs::write(&dir, "in the way").unwrap();
-    let outcome = engine.act(&Action::Trash(vec![id.clone()]), |_| {}).await;
-    assert_eq!(outcome.ok().unwrap().done, [id.clone()]);
+    let outcome = act(&engine, Action::Trash(vec![id.clone()])).await;
+    assert_eq!(outcome.done, [id.clone()]);
     engine.lock();
     std::fs::remove_file(&dir).unwrap();
     std::fs::create_dir(&dir).unwrap();

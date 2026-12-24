@@ -35,7 +35,7 @@ struct MainView: View {
             Button("Cancel", role: .cancel) {}
         } message: { Text($0.question.text) }
         // A first scan can take longer than the screen stays on.
-        .onChange(of: model.scanning != nil, initial: true) { _, on in
+        .onChange(of: model.scanning != nil || model.working, initial: true) { _, on in
             UIApplication.shared.isIdleTimerDisabled = on
         }
         .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
@@ -56,7 +56,7 @@ private struct Page<Content: View>: View {
                     if let problem = model.problem {
                         Problem(text: problem).frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    Said(model: model)
+                    Waiting(model: model)
                     if let shown = model.shown { content(shown) } else if model.scanning == nil {
                         Button("Read my Drive") { model.scan(fromStart: false) }.buttonStyle(.pill)
                     }
@@ -108,7 +108,7 @@ private struct MapPage: View {
             VStack(alignment: .leading, spacing: 8) {
                 if let scanning = model.scanning { ScanCard(model: model, scanning: scanning) }
                 Problem(text: model.problem)
-                Said(model: model)
+                Waiting(model: model)
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 4) {
                         Button("Drive") { model.enter(nil) }.disabled(trail.isEmpty)

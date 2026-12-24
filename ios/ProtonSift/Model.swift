@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import UIKit
 
 enum Screen: Equatable {
     case starting, signIn(SignIn), locked, open
@@ -22,6 +23,8 @@ struct Asked {
     let question: Question
 }
 
+let nothingWaits = Queue(waiting: "", said: "", canUndo: false, problem: "", paused: false)
+
 /// What the screens show. Every call into Rust that can wait runs on a queue.
 @MainActor @Observable
 final class SiftModel {
@@ -37,8 +40,12 @@ final class SiftModel {
 
     /// The question on screen.
     var asked: Asked?
-    /// What the last action did, until it is closed.
-    var outcome: Outcome?
+    /// The actions that wait, and what was done.
+    private(set) var queue = nothingWaits
+    /// Whether waiting actions are being done.
+    private(set) var working = false
+    /// An answer that is not about an action.
+    var notice: String?
     /// The file chosen on the map.
     var chosen: String?
     /// What is on its way to another folder.
@@ -46,12 +53,13 @@ final class SiftModel {
     /// Copies whose tick was changed by hand.
     private(set) var flipped: Set<String> = []
 
-    /// Whether an action can start now.
-    var idle: Bool { scanning == nil && !busy }
-
     private let secrets = KeychainSecretStore()
     private var sift: Sift?
     private var leftAt: Date?
+    /// Asks iOS for the time to finish what waits after the app left.
+    private var finishing = UIBackgroundTaskIdentifier.invalid
+    /// So that an older state never replaces a newer one.
+    private nonisolated static let inOrder = DispatchQueue(label: "io.narl.protonsift.read", qos: .userInitiated)
 
     /// How long the app may be away before it locks.
     private static let grace: TimeInterval = 60
@@ -134,7 +142,7 @@ final class SiftModel {
 
     /// Do it, after a question where one is needed.
     func ask(_ action: Action) {
-        guard let sift, scanning == nil else { return }
+        guard let sift else { return }
         if let question = sift.question(action: action) {
             asked = Asked(action: action, question: question)
         } else {
@@ -142,20 +150,50 @@ final class SiftModel {
         }
     }
 
-    func undo() {
-        guard scanning == nil, let ids = outcome?.undo, !ids.isEmpty else { return }
-        perform(.restore(ids: ids))
-    }
-
     func perform(_ action: Action) {
-        outcome = nil
         chosen = nil
         if case .move = action { moving = nil }
-        work { [weak self] sift, listener in
-            let done = try sift.act(action: action, listener: listener)
-            Task { @MainActor in
-                if self?.screen == .open { self?.outcome = done }
+        change { try $0.add(action: action) }
+    }
+
+    func undo() { change { try $0.undo() } }
+
+    func dismiss() { change { $0.dismiss() } }
+
+    func forgetWaiting() { change { $0.forgetWaiting() } }
+
+    func tryAgain() { change { _ in } }
+
+    /// Change what waits, show it at once, and see that it gets done.
+    private func change(_ what: @escaping @Sendable (Sift) throws -> Void) {
+        guard let sift else { return }
+        notice = nil
+        Task {
+            if case .failure(let error) = await Self.run(on: Self.inOrder, { try what(sift) }) {
+                problem = Self.said(error)
             }
+            await show(sift)
+            guard !working, screen == .open else { return }
+            working = true
+            var failed = false
+            var again = true
+            while again {
+                let step = await Self.run { try sift.work() }
+                await show(sift)
+                switch step {
+                case .success(let more):
+                    failed = false
+                    again = more || !queue.waiting.isEmpty
+                case .failure:
+                    // Something new can have been added since it failed. That
+                    // is worth one more try.
+                    again = !failed && !queue.paused
+                    failed = true
+                }
+                again = again && screen == .open
+            }
+            working = false
+            finished()
         }
     }
 
@@ -165,7 +203,7 @@ final class SiftModel {
         act { try sift.findVersions(file: file) } then: { found in
             guard self.screen == .open else { return }
             if let found { self.ask(found) } else {
-                self.outcome = Outcome(said: "This file has no older versions.", undo: [])
+                self.notice = "This file has no older versions."
             }
         }
     }
@@ -201,20 +239,23 @@ final class SiftModel {
     }
 
     private func show(_ sift: Sift) async {
-        let read = await Self.run {
+        let read = await Self.run(on: Self.inOrder) { () -> (Queue, Shown?) in
+            let queue = sift.queue()
             guard let overview = try sift.overview(), let duplicates = try sift.duplicates(),
                   let trash = try sift.trash() else {
-                return Shown?.none
+                return (queue, nil)
             }
             let chunks = sift.chunks(now: Int64(Date.now.timeIntervalSince1970))
-            return Shown(overview: overview, chunks: chunks, duplicates: duplicates, trash: trash,
-                         emptyFolders: sift.emptyFolders())
+            return (queue, Shown(overview: overview, chunks: chunks, duplicates: duplicates, trash: trash,
+                                 emptyFolders: sift.emptyFolders()))
         }
         // Not after a lock that came in between.
-        guard case .success(let found?) = read, screen == .open else { return }
+        guard case .success(let (queue, found)) = read, screen == .open else { return }
+        self.queue = queue
+        guard let found else { return }
         shown = found
-        // The folder on the map can be gone after an update.
-        if let folder, trail(folder).isEmpty { self.folder = nil }
+        // The folder on the map can be gone after an update, or in the trash.
+        if let folder, item(folder) == nil { self.folder = nil }
     }
 
     func map(_ size: CGSize) -> [MapTile] {
@@ -236,7 +277,8 @@ final class SiftModel {
         shown = nil
         folder = nil
         asked = nil
-        outcome = nil
+        queue = nothingWaits
+        notice = nil
         chosen = nil
         moving = nil
         flipped = []
@@ -263,14 +305,32 @@ final class SiftModel {
     }
 
     /// iOS suspends the app soon after it leaves, so a timer would not run.
-    /// Without a scan to finish it locks at once.
+    /// Without a scan or waiting actions to finish it locks at once.
     func left() {
-        if scanning == nil { lock() } else { leftAt = .now }
+        if scanning != nil {
+            leftAt = .now
+        } else if working {
+            leftAt = .now
+            finishing = UIApplication.shared.beginBackgroundTask { [weak self] in
+                MainActor.assumeIsolated { self?.finished() }
+            }
+        } else {
+            lock()
+        }
+    }
+
+    /// What waited is done, or iOS gives it no more time.
+    private func finished() {
+        guard finishing != .invalid else { return }
+        if leftAt != nil { lock() }
+        UIApplication.shared.endBackgroundTask(finishing)
+        finishing = .invalid
     }
 
     func returned() {
         if let leftAt, Date.now.timeIntervalSince(leftAt) >= Self.grace { lock() }
         leftAt = nil
+        finished()
     }
 
     private func act<T: Sendable>(
@@ -294,10 +354,10 @@ final class SiftModel {
     }
 
     private nonisolated static func run<T: Sendable>(
-        _ work: @escaping @Sendable () throws -> T
+        on queue: DispatchQueue = .global(qos: .userInitiated), _ work: @escaping @Sendable () throws -> T
     ) async -> Result<T, Error> {
         await withCheckedContinuation { done in
-            DispatchQueue.global(qos: .userInitiated).async { done.resume(returning: Result(catching: work)) }
+            queue.async { done.resume(returning: Result(catching: work)) }
         }
     }
 

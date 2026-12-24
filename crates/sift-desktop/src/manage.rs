@@ -12,8 +12,9 @@ use sift_core::{
     Action, Duplicates, DuplicatesPage, Id, Index, Offer, Outcome, Question, TrashPage, Versions,
     human_bytes,
 };
+use sift_drive::{Engine, Queue};
 
-use crate::app::{self, App, Page, Shown, Work, ago, card, note, now};
+use crate::app::{self, App, Page, Shown, ago, card, note, now};
 use crate::design;
 
 #[derive(Clone)]
@@ -23,8 +24,11 @@ pub enum Message {
     Confirm,
     Cancel,
     Undo,
-    /// Take away what was said about the last action.
+    /// Take away what was said about the last actions.
     Dismiss,
+    /// Do what waits after it failed.
+    TryAgain,
+    ForgetWaiting,
     /// Look for older versions of a file.
     FindVersions(Id),
     Versions(Id, Result<Versions, String>),
@@ -49,8 +53,10 @@ enum Naming {
 #[derive(Default)]
 pub struct Manage {
     question: Option<(Action, Question)>,
-    said: Option<String>,
-    undo: Vec<Id>,
+    /// What waits, and what was done.
+    pub queue: Queue,
+    /// An answer that is not about an action.
+    notice: Option<String>,
     flipped: HashSet<Id>,
     /// The file of the map that the bar shows, instead of the open folder.
     pub item: Option<Id>,
@@ -71,15 +77,21 @@ impl Manage {
         }
     }
 
-    /// An action is done.
-    pub fn done(&mut self, action: &Action, outcome: Outcome) {
-        self.said = Some(action.said(&outcome));
-        self.undo = if action.can_undo() {
-            outcome.done
-        } else {
-            Vec::new()
+    pub fn wait_for_demo(&mut self, shown: Option<&Shown>) {
+        let Some(chunk) = shown.and_then(|shown| shown.chunks.first()) else {
+            return;
         };
-        self.item = None;
+        let action = Action::Trash(vec![chunk.id.clone()]);
+        let outcome = Outcome {
+            done: vec![chunk.id.clone()],
+            bytes: chunk.bytes,
+            skipped: Vec::new(),
+        };
+        self.queue = Queue {
+            waiting: Action::doing([&action, &action]),
+            last: Some((action, outcome)),
+            ..Queue::default()
+        };
     }
 
     /// Another folder is on the map.
@@ -88,22 +100,41 @@ impl Manage {
         self.naming = None;
     }
 
-    pub fn said(&self) -> Option<Element<'_, app::Message>> {
-        let said = self.said.as_deref()?;
-        let mut line = row![text(said).size(13).width(Length::Fill)]
-            .spacing(8)
-            .align_y(Alignment::Center);
-        if !self.undo.is_empty() {
-            line = line.push(small("Undo", Some(Message::Undo)));
+    /// What waits and what was done, each as a line above the page.
+    pub fn waiting(&self, working: bool, closing: bool) -> Vec<Element<'_, app::Message>> {
+        let queue = &self.queue;
+        let mut lines = Vec::new();
+        if let Some(waiting) = &queue.waiting {
+            let when = |message| (!working).then_some(message);
+            lines.push(if queue.paused {
+                let why = queue.problem.as_deref().unwrap_or_default();
+                line(
+                    format!("{waiting}: {why}"),
+                    [
+                        small("Leave as it was", when(Message::ForgetWaiting)),
+                        small("Try again", when(Message::TryAgain)),
+                    ],
+                )
+            } else if closing {
+                line(format!("{waiting}. Sift closes when that is done."), [])
+            } else {
+                line(format!("{waiting}. You can go on meanwhile."), [])
+            });
         }
-        line = line.push(small("Close", Some(Message::Dismiss)));
-        Some(
-            container(line)
-                .padding([8, 16])
-                .width(Length::Fill)
-                .style(design::notice)
-                .into(),
-        )
+        let close = || small("Close", Some(Message::Dismiss));
+        if !queue.paused
+            && let Some(problem) = &queue.problem
+        {
+            lines.push(line(problem.clone(), [close()]));
+        }
+        if let Some(notice) = &self.notice {
+            lines.push(line(notice.clone(), [close()]));
+        }
+        if let Some(said) = queue.said() {
+            let undo = (!queue.undo().is_empty()).then(|| small("Undo", Some(Message::Undo)));
+            lines.push(line(said, undo.into_iter().chain([close()])));
+        }
+        lines
     }
 
     /// Put an open question over the app.
@@ -153,17 +184,29 @@ impl App {
         !self.scanning && self.engine.is_some()
     }
 
-    /// The message, unless something else runs. The demo can ask, not act.
-    fn when_idle(&self, message: Message) -> Option<Message> {
-        (!self.scanning).then_some(message)
-    }
-
+    /// Put it behind what waits, and see that it gets done. The demo can ask,
+    /// not act.
     fn act(&mut self, action: Action) -> Task<app::Message> {
-        self.manage.said = None;
         if matches!(action, Action::Move { .. }) {
             self.manage.moving = None;
         }
-        self.scan(Work::Act(action))
+        self.manage.item = None;
+        self.change(|engine| engine.add(action))
+    }
+
+    fn change(
+        &mut self,
+        what: impl FnOnce(&Engine) -> sift_drive::Result<()>,
+    ) -> Task<app::Message> {
+        self.manage.notice = None;
+        let Some(engine) = &self.engine else {
+            return Task::none();
+        };
+        if let Err(error) = what(engine) {
+            self.error = Some(error.to_string());
+        }
+        self.show_index();
+        self.work()
     }
 
     pub fn manage(&mut self, message: Message) -> Task<app::Message> {
@@ -181,13 +224,18 @@ impl App {
                 }
             }
             Message::Cancel => self.manage.question = None,
-            Message::Undo => {
-                let ids = std::mem::take(&mut self.manage.undo);
-                return self.act(Action::Restore(ids));
-            }
-            Message::Dismiss => {
-                self.manage.said = None;
-                self.manage.undo.clear();
+            Message::Undo => return self.change(Engine::undo),
+            Message::TryAgain => return self.work(),
+            Message::Dismiss | Message::ForgetWaiting => {
+                self.manage.notice = None;
+                if let Some(engine) = &self.engine {
+                    if matches!(message, Message::Dismiss) {
+                        engine.dismiss();
+                    } else {
+                        engine.forget_waiting();
+                    }
+                    self.show_index();
+                }
             }
             Message::FindVersions(file) => {
                 let id = file.clone();
@@ -204,8 +252,7 @@ impl App {
             Message::Versions(_, Err(error)) => self.error = Some(error),
             Message::Versions(file, Ok(found)) => {
                 if found.ids.is_empty() {
-                    self.manage.said = Some("This file has no older versions.".into());
-                    self.manage.undo.clear();
+                    self.manage.notice = Some("This file has no older versions.".into());
                 } else {
                     return self.manage(Message::Ask(Action::DeleteVersions {
                         file,
@@ -283,7 +330,7 @@ impl App {
                         .size(14)
                         .width(320)
                         .style(design::input),
-                    small(done, self.when_idle(Message::SubmitName)),
+                    small(done, Some(Message::SubmitName)),
                     small("Cancel", Some(Message::Choose(self.manage.item.clone()))),
                 ]
                 .spacing(8)
@@ -292,10 +339,7 @@ impl App {
             );
         }
         if let Some(moving) = &self.manage.moving {
-            let here = self
-                .at
-                .clone()
-                .filter(|to| self.idle() && index.can_move(moving, to));
+            let here = self.at.clone().filter(|to| index.can_move(moving, to));
             let said = format!(
                 "Moving “{}”. Open the folder it should go to.",
                 index.name_of(moving)
@@ -327,7 +371,7 @@ impl App {
         .spacing(8)
         .align_y(Alignment::Center);
         let mut offer = |label, message| {
-            line = std::mem::replace(&mut line, row![]).push(small(label, self.when_idle(message)));
+            line = std::mem::replace(&mut line, row![]).push(small(label, Some(message)));
         };
         if item.can_hold {
             offer("New folder", Message::StartFolder(id.clone()));
@@ -379,11 +423,11 @@ impl App {
             match offer {
                 Offer::Trash => line.push(small(
                     "Move to trash",
-                    self.when_idle(Message::Ask(Action::Trash(vec![chunk.id.clone()]))),
+                    Some(Message::Ask(Action::Trash(vec![chunk.id.clone()]))),
                 )),
                 Offer::Versions => line.push(small(
                     "Older versions",
-                    self.when_idle(Message::FindVersions(chunk.id.clone())),
+                    Some(Message::FindVersions(chunk.id.clone())),
                 )),
                 Offer::OpenTrash => line.push(
                     button(text("Open trash").size(13))
@@ -431,7 +475,7 @@ impl App {
                 .width(Length::Fill),
                 small(
                     "Move to trash",
-                    self.when_idle(Message::Ask(Action::Trash(ids.clone())))
+                    Some(Message::Ask(Action::Trash(ids.clone())))
                 ),
             ]
             .align_y(Alignment::Center)
@@ -472,10 +516,7 @@ impl App {
             );
             top = top.push(
                 button(text(label).size(14))
-                    .on_press_maybe(
-                        self.when_idle(Message::Ask(Action::TrashCopies(chosen)))
-                            .map(send),
-                    )
+                    .on_press(send(Message::Ask(Action::TrashCopies(chosen))))
                     .padding([8, 14])
                     .style(design::primary),
             );
@@ -539,7 +580,7 @@ impl App {
         let all = self.index().map(Index::all_trash).unwrap_or_default();
         top = top.push(
             button(text("Empty trash").size(14))
-                .on_press_maybe(self.when_idle(Message::Ask(Action::Delete(all))).map(send))
+                .on_press(send(Message::Ask(Action::Delete(all))))
                 .padding([8, 14])
                 .style(design::danger),
         );
@@ -557,11 +598,11 @@ impl App {
                     .size(14),
                 small(
                     "Restore",
-                    self.when_idle(Message::Ask(Action::Restore(vec![item.id.clone()])))
+                    Some(Message::Ask(Action::Restore(vec![item.id.clone()])))
                 ),
                 small(
                     "Delete",
-                    self.when_idle(Message::Ask(Action::Delete(vec![item.id.clone()])))
+                    Some(Message::Ask(Action::Delete(vec![item.id.clone()])))
                 ),
             ]
             .spacing(12)
@@ -580,4 +621,20 @@ fn small<'a>(label: &'a str, message: Option<Message>) -> Element<'a, app::Messa
         .padding([6, 10])
         .style(design::quiet)
         .into()
+}
+
+fn line<'a>(
+    said: String,
+    buttons: impl IntoIterator<Item = Element<'a, app::Message>>,
+) -> Element<'a, app::Message> {
+    container(
+        row![text(said).size(13).width(Length::Fill)]
+            .extend(buttons)
+            .spacing(8)
+            .align_y(Alignment::Center),
+    )
+    .padding([8, 16])
+    .width(Length::Fill)
+    .style(design::notice)
+    .into()
 }

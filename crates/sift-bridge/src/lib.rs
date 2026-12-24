@@ -308,12 +308,18 @@ pub struct Question {
     pub permanent: bool,
 }
 
-/// What an action did.
+/// The actions people started. A text is empty when there is nothing to say.
 #[derive(Clone, uniffi::Record)]
-pub struct Outcome {
+pub struct Queue {
+    /// What is not done yet.
+    pub waiting: String,
+    /// What was done, until [`Sift::dismiss`].
     pub said: String,
-    /// What an undo restores. Empty when there is none.
-    pub undo: Vec<String>,
+    pub can_undo: bool,
+    /// Why something was not done.
+    pub problem: String,
+    /// What waits needs another try: [`Sift::work`] or [`Sift::forget_waiting`].
+    pub paused: bool,
 }
 
 /// One file or folder and what can be done with it.
@@ -526,22 +532,46 @@ impl Sift {
         })
     }
 
-    /// Change the Drive. Leaves alone what is no longer as the app shows it.
-    pub fn act(&self, action: Action, listener: Box<dyn ScanListener>) -> Result<Outcome> {
-        let action = action.into();
-        let outcome = self.run(self.engine.act(&action, |now| tell(&*listener, now)))?;
-        Ok(Outcome {
-            said: action.said(&outcome),
-            undo: if action.can_undo() {
-                outcome.done.iter().map(ToString::to_string).collect()
-            } else {
-                Vec::new()
-            },
-        })
+    /// Put an action behind those that wait. Quick, and without network. The
+    /// app shows at once what goes to the trash as gone from its place.
+    pub fn add(&self, action: Action) -> Result<()> {
+        Ok(self.engine.add(action.into())?)
+    }
+
+    /// Bring back what the last actions moved to the trash.
+    pub fn undo(&self) -> Result<()> {
+        Ok(self.engine.undo()?)
+    }
+
+    /// Do the next step of what waits. `true` when there is more to do. What
+    /// is no longer as people saw it is left alone.
+    pub fn work(&self) -> Result<bool> {
+        self.run(self.engine.work(|_| {}))
+    }
+
+    pub fn queue(&self) -> Queue {
+        let queue = self.engine.queue();
+        Queue {
+            said: queue.said().unwrap_or_default(),
+            can_undo: !queue.undo().is_empty(),
+            waiting: queue.waiting.unwrap_or_default(),
+            problem: queue.problem.unwrap_or_default(),
+            paused: queue.paused,
+        }
+    }
+
+    /// Take away what was said about the last actions.
+    pub fn dismiss(&self) {
+        self.engine.dismiss();
+    }
+
+    /// Forget the actions that wait.
+    pub fn forget_waiting(&self) {
+        self.engine.forget_waiting();
     }
 
     /// The action that deletes the older versions of a file, for
-    /// [`Sift::question`] and [`Sift::act`]. `None` when it has none.
+    /// [`Sift::question`] and [`Sift::add`]. `None` when it has none.
     pub fn find_versions(&self, file: String) -> Result<Option<Action>> {
         let found = self.run(self.engine.versions(&file))?;
         Ok((!found.ids.is_empty()).then_some(Action::DeleteVersions {

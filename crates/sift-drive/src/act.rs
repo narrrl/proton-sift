@@ -2,93 +2,139 @@
 //! index was made, and leaves alone what is no longer as people saw it.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use proton_drive_rs::{Node, NodeKind, ProtonDriveClient, RevisionState};
 use proton_drive_tree_rs::changes::Touch;
 use proton_sdk::error::ProtonError;
 use proton_sdk::ids::{DeviceUid, NodeUid};
-use sift_core::{Action, Id, Index, Kind, Outcome, RootKind, Versions, check_name};
+use sift_core::{Action, Id, Index, Kind, Outcome, RootKind, Seen, Skipped, Versions, check_name};
 
-use crate::scan::{self, Report, Scanner, Stage, id, uid};
+use crate::scan::{self, Cursors, Report, Scanner, Stage, id, uid};
 use crate::{Error, Result};
 
 const GONE: &str = "It is gone.";
 
 type Done = Vec<(NodeUid, std::result::Result<(), ProtonError>)>;
 
+/// An action that waits for its turn.
+pub(crate) struct Request {
+    pub(crate) action: Action,
+    /// What people decided by.
+    pub(crate) seen: HashMap<Id, Seen>,
+    /// Proton was asked before, and the answer got lost.
+    pub(crate) sent: AtomicBool,
+}
+
+impl Request {
+    /// Whether both can go to Proton in one request. Not when something of
+    /// `later` holds something of this: it was a different folder then.
+    pub(crate) fn goes_with(&self, later: &Self, index: &Index) -> bool {
+        let (Action::Trash(first), Action::Trash(then)) = (&self.action, &later.action) else {
+            return false;
+        };
+        let then: HashSet<&Id> = then.iter().collect();
+        !first.iter().any(|id| {
+            index
+                .trail(id)
+                .iter()
+                .any(|(above, _)| then.contains(above))
+        })
+    }
+}
+
+/// Why an action did not happen.
+enum Fault {
+    /// It cannot happen like this.
+    Its(Error),
+    /// It could work later, for example with a connection.
+    Not(Error),
+}
+
+impl From<ProtonError> for Fault {
+    fn from(error: ProtonError) -> Self {
+        if scan::is_local(&error) {
+            Self::Its(error.into())
+        } else {
+            Self::Not(error.into())
+        }
+    }
+}
+
+impl From<Error> for Fault {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::Proton(_) => Self::Its(error),
+            _ => Self::Not(error),
+        }
+    }
+}
+
+type Tried<T> = std::result::Result<T, Fault>;
+
 struct Work<'a> {
     client: &'a ProtonDriveClient,
     scan: Scanner<'a>,
     /// What people decided by.
-    seen: &'a Index,
+    seen: HashMap<Id, Seen>,
     index: Index,
     outcome: Outcome,
     /// What to read again afterwards.
     touched: Vec<Touch>,
 }
 
+pub(crate) struct Acted {
+    pub(crate) index: Index,
+    /// Up to where the changes in `index` were read.
+    pub(crate) ahead: Option<Cursors>,
+    /// An error is about the request itself, so that trying again is no use.
+    pub(crate) outcome: Result<Outcome>,
+}
+
+/// Do what `requests` ask for, which is one action or several that go
+/// together. An error means that they can be tried again.
 pub(crate) async fn act(
     client: &ProtonDriveClient,
-    seen: &Index,
-    action: &Action,
+    mut index: Index,
+    mut ahead: Option<Cursors>,
+    requests: &[Arc<Request>],
     report: Report<'_>,
-) -> Result<(Index, Outcome)> {
-    let index = scan::update(client, seen.clone(), report)
-        .await?
-        .ok_or_else(|| {
-            Error::Proton("Too much changed in your Drive. Read everything again first.".into())
-        })?;
+) -> Result<Acted> {
+    if !scan::changes(client, &mut index, &mut ahead, report).await? {
+        index = scan::full(client, report).await?;
+        ahead = None;
+    }
     let scan = Scanner::new(client, report);
     scan.at(Stage::Acting, 0, None);
+    let before = index.clone();
     let mut work = Work {
         client,
         scan,
-        seen,
+        seen: HashMap::new(),
         index,
         outcome: Outcome::default(),
         touched: Vec::new(),
     };
-    match action {
-        Action::Trash(ids) => work.trash(ids).await?,
-        Action::TrashCopies(ids) => work.trash_copies(ids).await?,
-        Action::Restore(ids) => {
-            let done = client.restore_nodes(&uids(ids)).await?;
-            work.record(done, false);
-        }
-        Action::Delete(ids) => {
-            let ids = work.in_trash(ids);
-            if !ids.is_empty() {
-                let done = client.delete_nodes(&uids(&ids)).await?;
-                work.record(done, true);
-            }
-        }
-        Action::DeleteVersions { file, versions, .. } => {
-            work.delete_versions(file, versions).await?;
-        }
-        Action::RemoveComputer(root) => work.remove_computer(root).await?,
-        Action::Rename { id, name } => work.rename(id, name).await?,
-        Action::CreateFolder { parent, name } => {
-            let name = named(name)?;
-            if !work.index.item(parent).is_some_and(|item| item.can_hold) {
-                return Err(Error::Proton("That folder is gone.".into()));
-            }
-            let parent = uid(parent).ok_or(Error::Proton(GONE.into()))?;
-            let made = client.create_folder(&parent, name, None).await?;
-            work.done(id(&made));
-            work.touch(made, false);
-        }
-        Action::Move { id: what, to } => {
-            if !work.index.can_move(what, to) {
-                return Err(Error::Proton("It can’t be moved there.".into()));
-            }
-            if let (Some(node), Some(folder)) = (uid(what), uid(to)) {
-                client.move_node(&node, &folder).await?;
-                work.done(what.clone());
-                work.touch(node, false);
-            }
-        }
+    for request in requests {
+        work.seen.extend(request.seen.clone());
     }
-    Ok(work.finish().await)
+    match work.run(requests).await {
+        Ok(()) => {
+            let (index, outcome) = work.finish().await;
+            Ok(Acted {
+                index,
+                ahead,
+                outcome: Ok(outcome),
+            })
+        }
+        Err(Fault::Its(error)) => Ok(Acted {
+            index: before,
+            ahead,
+            outcome: Err(error),
+        }),
+        Err(Fault::Not(error)) => Err(error),
+    }
 }
 
 /// The older versions of a file, as Proton lists them now.
@@ -113,6 +159,105 @@ fn named(name: &str) -> Result<&str> {
 }
 
 impl Work<'_> {
+    async fn run(&mut self, requests: &[Arc<Request>]) -> Tried<()> {
+        let [first, ..] = requests else {
+            return Ok(());
+        };
+        match &first.action {
+            // Only these come together with others.
+            Action::Trash(_) => {
+                let ids: Vec<Id> = requests
+                    .iter()
+                    .flat_map(|request| request.action.ids())
+                    .cloned()
+                    .collect();
+                let ids = self.without_done(ids, requests).await?;
+                self.trash(&ids, requests).await?;
+            }
+            Action::TrashCopies(ids) => {
+                let ids = self.without_done(ids.clone(), requests).await?;
+                self.trash_copies(&ids, requests).await?;
+            }
+            Action::Restore(ids) => {
+                let ids = self.in_trash(ids);
+                if !ids.is_empty() {
+                    let done = self.restore(&ids).await?;
+                    self.record(done, false);
+                }
+            }
+            Action::Delete(ids) => {
+                let ids = self.in_trash(ids);
+                if !ids.is_empty() {
+                    let done = self.client.delete_nodes(&uids(&ids)).await?;
+                    self.record(done, true);
+                }
+            }
+            Action::DeleteVersions { file, versions, .. } => {
+                self.delete_versions(file, versions).await?;
+            }
+            Action::RemoveComputer(root) => self.remove_computer(root).await?,
+            Action::Rename { id, name } => self.rename(id, name).await?,
+            Action::CreateFolder { parent, name } => {
+                let name = named(name)?;
+                if !self.index.item(parent).is_some_and(|item| item.can_hold) {
+                    return Err(Error::Proton("That folder is gone.".into()).into());
+                }
+                let parent = uid(parent).ok_or(Error::Proton(GONE.into()))?;
+                let made = self.client.create_folder(&parent, name, None).await?;
+                self.done(id(&made));
+                self.touch(made, false);
+            }
+            Action::Move { id: what, to } => {
+                if !self.index.can_move(what, to) {
+                    return Err(Error::Proton("It can’t be moved there.".into()).into());
+                }
+                if let (Some(node), Some(folder)) = (uid(what), uid(to)) {
+                    self.client.move_node(&node, &folder).await?;
+                    self.done(what.clone());
+                    self.touch(node, false);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Nothing can return to a folder that is in the trash itself. What went
+    /// last returns first, as the folder of earlier things can be among it.
+    /// Where that order was not enough, a second try is.
+    async fn restore(&self, ids: &[Id]) -> Tried<Done> {
+        let mut nodes = uids(ids);
+        nodes.reverse();
+        let (mut done, failed): (Done, Done) = self
+            .client
+            .restore_nodes(&nodes)
+            .await?
+            .into_iter()
+            .partition(|(_, result)| result.is_ok());
+        if done.is_empty() || failed.is_empty() {
+            done.extend(failed);
+            return Ok(done);
+        }
+        let again: Vec<NodeUid> = failed.into_iter().map(|(node, _)| node).collect();
+        done.extend(self.client.restore_nodes(&again).await?);
+        Ok(done)
+    }
+
+    /// After a lost answer: take what did go to the trash as done.
+    async fn without_done(&mut self, ids: Vec<Id>, requests: &[Arc<Request>]) -> Tried<Vec<Id>> {
+        if !requests.iter().any(|r| r.sent.load(Ordering::Relaxed)) {
+            return Ok(ids);
+        }
+        let nodes = self.fetch(&ids).await?;
+        let (done, left): (Vec<Id>, Vec<Id>) = ids
+            .into_iter()
+            .partition(|id| nodes.get(id).is_some_and(|node| node.trashed));
+        for id in done {
+            self.outcome.bytes += self.seen.get(&id).map_or(0, |seen| seen.total.bytes);
+            self.done(id);
+        }
+        Ok(left)
+    }
+
     fn done(&mut self, id: Id) {
         self.outcome.done.push(id);
     }
@@ -127,7 +272,13 @@ impl Work<'_> {
 
     fn skip(&mut self, id: &str, why: impl Into<String>) {
         // By its old name: it can be gone from the new index.
-        let skipped = self.seen.skip(id, why);
+        let skipped = match self.seen.get(id) {
+            Some(seen) => Skipped {
+                name: seen.name.clone(),
+                why: why.into(),
+            },
+            None => self.index.skip(id, why),
+        };
         self.outcome.skipped.push(skipped);
     }
 
@@ -153,7 +304,7 @@ impl Work<'_> {
 
     /// Ask Proton for these items right now. The change feed can be a moment
     /// behind.
-    async fn fetch(&self, ids: &[Id]) -> Result<HashMap<Id, Node>> {
+    async fn fetch(&self, ids: &[Id]) -> Tried<HashMap<Id, Node>> {
         let photos = self.photo_volume().map(|top| top.volume_id);
         let (photos, files): (Vec<NodeUid>, Vec<NodeUid>) = uids(ids)
             .into_iter()
@@ -172,10 +323,15 @@ impl Work<'_> {
     }
 
     /// What must not be touched, and why.
-    async fn check(&self, ids: &[Id]) -> Result<HashMap<Id, &'static str>> {
+    async fn check(&self, ids: &[Id]) -> Tried<HashMap<Id, &'static str>> {
         let nodes = self.fetch(ids).await?;
         let check = |id: &Id| -> std::result::Result<(), &'static str> {
-            self.index.still_as(self.seen, id)?;
+            // A copy that stays was not chosen, so nobody saw it that way.
+            if let Some(seen) = self.seen.get(id) {
+                self.index.still_as(seen, id)?;
+            } else if self.index.get(id).is_none() {
+                return Err(GONE);
+            }
             if !self.index.item(id).is_some_and(|item| item.can_trash) {
                 return Err("It can’t be moved to the trash.");
             }
@@ -202,8 +358,8 @@ impl Work<'_> {
             .collect())
     }
 
-    async fn trash(&mut self, ids: &[Id]) -> Result<()> {
-        let ids = self.seen.topmost(ids);
+    async fn trash(&mut self, ids: &[Id], requests: &[Arc<Request>]) -> Tried<()> {
+        let ids = self.index.topmost(ids);
         let bad = self.check(&ids).await?;
         let mut good = Vec::with_capacity(ids.len());
         for id in ids {
@@ -212,10 +368,10 @@ impl Work<'_> {
                 None => good.push(id),
             }
         }
-        self.trash_checked(&good).await
+        self.trash_checked(&good, requests).await
     }
 
-    async fn trash_copies(&mut self, ids: &[Id]) -> Result<()> {
+    async fn trash_copies(&mut self, ids: &[Id], requests: &[Arc<Request>]) -> Tried<()> {
         // From the new index: content that changed since is no copy there.
         let (sets, skipped) = self.index.copy_sets(ids);
         self.outcome.skipped.extend(skipped);
@@ -241,37 +397,42 @@ impl Work<'_> {
         }
         // A file in a folder that goes, goes with it.
         let good = self.index.topmost(&good);
-        self.trash_checked(&good).await
+        self.trash_checked(&good, requests).await
     }
 
-    async fn trash_checked(&mut self, ids: &[Id]) -> Result<()> {
+    async fn trash_checked(&mut self, ids: &[Id], requests: &[Arc<Request>]) -> Tried<()> {
         if ids.is_empty() {
             return Ok(());
         }
-        let chosen: HashSet<&Id> = ids.iter().collect();
         // The video of a live photo goes with its photo.
-        let parts: HashSet<Id> = self
-            .index
-            .entries()
-            .filter(|entry| {
-                entry
-                    .file()
-                    .and_then(|file| file.companion_of.as_ref())
-                    .is_some_and(|photo| chosen.contains(photo))
-                    && !chosen.contains(&entry.id)
-            })
-            .map(|entry| entry.id.clone())
-            .collect();
-        let mut nodes = uids(ids);
-        nodes.extend(parts.iter().filter_map(|id| uid(id)));
+        let parts = self.index.parts_of(ids);
+        let nodes = [uids(ids), uids(&parts)].concat();
+        for request in requests {
+            request.sent.store(true, Ordering::Relaxed);
+        }
         let mut done = self.client.trash_nodes(&nodes).await?;
         // Proton may take the parts along by itself, and then refuse them.
+        let parts: HashSet<Id> = parts.into_iter().collect();
         done.retain(|(node, result)| result.is_ok() || !parts.contains(&id(node)));
-        self.record(done, true);
+        let mut gone = Vec::with_capacity(done.len());
+        for (node, result) in done {
+            let node = id(&node);
+            match result {
+                Ok(()) => {
+                    self.outcome.bytes += self.index.total(&node).bytes;
+                    self.done(node.clone());
+                    gone.push(node);
+                }
+                Err(error) => self.skip(&node, Error::from(error).to_string()),
+            }
+        }
+        // Where they are now is known. Listing the whole trash for it takes
+        // long, so that waits until nothing else does.
+        self.index.to_trash(&gone, scan::now());
         Ok(())
     }
 
-    /// Only what is in the trash can be deleted for good.
+    /// What is in the trash. Only that can be restored or deleted for good.
     fn in_trash(&mut self, ids: &[Id]) -> Vec<Id> {
         let trash: HashSet<Id> = self.index.all_trash().into_iter().collect();
         let (good, bad): (Vec<Id>, Vec<Id>) =
@@ -282,8 +443,8 @@ impl Work<'_> {
         good
     }
 
-    async fn delete_versions(&mut self, file: &Id, versions: &[String]) -> Result<()> {
-        if let Err(why) = self.index.still_as(self.seen, file) {
+    async fn delete_versions(&mut self, file: &Id, versions: &[String]) -> Tried<()> {
+        if let Err(why) = self.still(file) {
             self.skip(file, why);
             return Ok(());
         }
@@ -319,6 +480,10 @@ impl Work<'_> {
         Ok(())
     }
 
+    fn still(&self, id: &Id) -> std::result::Result<(), &'static str> {
+        self.index.still_as(self.seen.get(id).ok_or(GONE)?, id)
+    }
+
     fn device(&self, root: &str) -> Option<DeviceUid> {
         self.index.roots().iter().find_map(|known| {
             let RootKind::Computer { device, .. } = &known.kind else {
@@ -328,9 +493,9 @@ impl Work<'_> {
         })
     }
 
-    async fn remove_computer(&mut self, root: &Id) -> Result<()> {
+    async fn remove_computer(&mut self, root: &Id) -> Tried<()> {
         let device = self.device(root);
-        match (self.index.still_as(self.seen, root), device) {
+        match (self.still(root), device) {
             (Err(why), _) => self.skip(root, why),
             (Ok(()), None) => self.skip(root, GONE),
             (Ok(()), Some(device)) => {
@@ -343,18 +508,21 @@ impl Work<'_> {
         Ok(())
     }
 
-    async fn rename(&mut self, id: &Id, name: &str) -> Result<()> {
+    async fn rename(&mut self, id: &Id, name: &str) -> Tried<()> {
         let name = named(name)?;
         if let Some(device) = self.device(id) {
             self.client.rename_device(&device, name).await?;
+            if self.scan.computers(&mut self.index).await.is_err() {
+                tracing::warn!("the computers could not be read after a change");
+            }
             self.done(id.clone());
             return Ok(());
         }
         let (Some(item), Some(node)) = (self.index.item(id), uid(id)) else {
-            return Err(Error::Proton(GONE.into()));
+            return Err(Error::Proton(GONE.into()).into());
         };
         if !item.can_change {
-            return Err(Error::Proton("It can’t be renamed.".into()));
+            return Err(Error::Proton("It can’t be renamed.".into()).into());
         }
         let media_type = self.index.get(id).and_then(|entry| match &entry.kind {
             Kind::File(file) => Some(file.media_type.clone()),
@@ -368,10 +536,13 @@ impl Work<'_> {
         Ok(())
     }
 
-    /// Bring the index in line with what was done. When that fails, for
-    /// example without a connection, the next update makes up for it: the
-    /// change feed names the same items.
+    /// Read again what was changed. When that fails, for example without a
+    /// connection, the next update makes up for it: the change feed names the
+    /// same items.
     async fn finish(mut self) -> (Index, Outcome) {
+        if self.touched.is_empty() {
+            return (self.index, self.outcome);
+        }
         let mut plain = self.index.clone();
         for touch in &self.touched {
             if touch.removed {

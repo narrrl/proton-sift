@@ -2,21 +2,16 @@
 
 mod common;
 
-use common::{Setup, scan};
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use common::{OFFLINE, ONLINE, Setup, TRASH_ANSWER_LOST, act, id, scan, try_act, work};
 use proton_drive_rs::{DeviceType, PhotoUploadMetadata, ProtonPhotosClient};
 use proton_sdk::ids::NodeUid;
-use sift_core::{Action, Id, Index, Outcome, RootKind};
+use sift_core::{Action, Id, Index, RootKind};
 use sift_drive::Engine;
 
 const MB: usize = 1 << 20;
-
-fn id(uid: &NodeUid) -> Id {
-    uid.to_string().into()
-}
-
-async fn act(engine: &Engine, action: Action) -> Outcome {
-    engine.act(&action, |_| {}).await.unwrap()
-}
 
 fn index(engine: &Engine) -> std::sync::Arc<Index> {
     engine.index().unwrap().unwrap()
@@ -226,14 +221,14 @@ async fn folders_are_made_renamed_and_moved() {
         parent: id(&setup.root),
         name: "b".into(),
     };
-    let error = engine.act(&taken, |_| {}).await.err().unwrap().to_string();
+    let error = try_act(&engine, taken).await.err().unwrap();
     assert!(error.contains("taken"), "{error}");
-    assert!(engine.act(&rename(b.clone(), "x/y"), |_| {}).await.is_err());
+    assert!(try_act(&engine, rename(b.clone(), "x/y")).await.is_err());
     let into_itself = Action::Move {
         id: b.clone(),
         to: id(&a),
     };
-    assert!(engine.act(&into_itself, |_| {}).await.is_err());
+    assert!(try_act(&engine, into_itself).await.is_err());
     assert_true(&engine).await;
 }
 
@@ -336,5 +331,194 @@ async fn a_photo_can_go_and_come_back() {
     act(&engine, Action::Restore(outcome.done)).await;
     assert_eq!(index(&engine).trash_page(10).found, 0);
     assert_eq!(index(&engine).total(&top.id).files, 1);
+    assert_true(&engine).await;
+}
+
+#[tokio::test]
+async fn trashing_goes_on_while_people_choose_more() {
+    let setup = Setup::new().await;
+    let folder = setup.folder(&setup.root, "folder").await;
+    let mut files = Vec::new();
+    for n in 0..12 {
+        files.push(setup.file(&folder, &format!("{n}.txt"), 1000 + n).await);
+    }
+    let edited = setup.file(&setup.root, "edited.txt", 1000).await;
+    let engine = setup.signed_in().await;
+    let before = scan(&engine).await;
+    setup
+        .other
+        .upload_new_revision(&edited, &[1; 2000])
+        .await
+        .unwrap();
+
+    // Each is gone from its place at once, before Proton was asked.
+    for file in &files[..6] {
+        engine.add(Action::Trash(vec![id(file)])).unwrap();
+        assert!(index(&engine).in_trash(&id(file)));
+    }
+    // A second click asks for nothing.
+    engine.add(Action::Trash(vec![id(&files[0])])).unwrap();
+    engine.add(Action::Trash(vec![id(&edited)])).unwrap();
+    assert_eq!(
+        engine.queue().waiting.unwrap(),
+        "Moving 7 items to the trash"
+    );
+    // While the first ones are on their way, more come, and in the end the
+    // folder of all of them.
+    let clicks = async {
+        for file in &files[6..] {
+            engine.add(Action::Trash(vec![id(file)])).unwrap();
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        engine.add(Action::Trash(vec![id(&folder)])).unwrap();
+    };
+    let (done, ()) = tokio::join!(work(&engine), clicks);
+    done.unwrap();
+    work(&engine).await.unwrap();
+
+    let queue = engine.queue();
+    assert!(queue.waiting.is_none() && queue.problem.is_none());
+    let (_, outcome) = queue.last.clone().unwrap();
+    assert_eq!(outcome.done.len(), 13);
+    assert_eq!(outcome.bytes, before.total(&id(&folder)).bytes);
+    // What another client changed is back in its place, and named.
+    assert_eq!(outcome.skipped.len(), 1);
+    assert_eq!(outcome.skipped[0].name, "edited.txt");
+    assert!(!index(&engine).in_trash(&id(&edited)));
+    assert_true(&engine).await;
+
+    // One undo for all of them.
+    engine.undo().unwrap();
+    work(&engine).await.unwrap();
+    let (_, outcome) = engine.queue().last.unwrap();
+    assert_eq!((outcome.done.len(), outcome.skipped.len()), (13, 0));
+    assert_eq!(index(&engine).total(&id(&folder)).files, 12);
+    assert_true(&engine).await;
+}
+
+#[tokio::test]
+async fn trashing_does_not_read_the_whole_trash_each_time() {
+    let setup = Setup::new().await;
+    let mut old = Vec::new();
+    for n in 0..20 {
+        old.push(setup.folder(&setup.root, &format!("old {n}")).await);
+    }
+    setup.other.trash_nodes(&old).await.unwrap();
+    let mut files = Vec::new();
+    for n in 0..5 {
+        files.push(setup.file(&setup.root, &format!("{n}.txt"), 1000).await);
+    }
+    let (engine, relay) = setup.relayed().await;
+    scan(&engine).await;
+    relay.requests.store(0, Ordering::SeqCst);
+    for file in &files {
+        engine.add(Action::Trash(vec![id(file)])).unwrap();
+    }
+    assert!(engine.work(|_| {}).await.unwrap());
+    let requests = relay.requests.load(Ordering::SeqCst);
+    // Two for what changed, one to check the files and one to trash them.
+    assert_eq!(engine.queue().undo().len(), 5);
+    assert!(requests <= 4, "{requests} requests");
+    // Everything else comes once, at the end.
+    assert!(!engine.work(|_| {}).await.unwrap());
+    assert!(relay.requests.load(Ordering::SeqCst) > 20);
+    assert_true(&engine).await;
+}
+
+#[tokio::test]
+async fn a_lost_connection_loses_no_clicks() {
+    let setup = Setup::new().await;
+    let mut files = Vec::new();
+    for n in 0..4 {
+        files.push(setup.file(&setup.root, &format!("{n}.txt"), 1000).await);
+    }
+    let (engine, relay) = setup.relayed().await;
+    scan(&engine).await;
+    let trash = |n: usize| engine.add(Action::Trash(vec![id(&files[n])])).unwrap();
+
+    relay.mode.store(TRASH_ANSWER_LOST, Ordering::SeqCst);
+    trash(0);
+    trash(1);
+    assert!(work(&engine).await.is_err());
+    let queue = engine.queue();
+    assert!(queue.paused && queue.problem.is_some() && queue.last.is_none());
+    assert_eq!(queue.waiting.unwrap(), "Moving 2 items to the trash");
+
+    // Proton did it, although nobody heard so.
+    relay.mode.store(ONLINE, Ordering::SeqCst);
+    trash(2);
+    work(&engine).await.unwrap();
+    let queue = engine.queue();
+    let (_, outcome) = queue.last.clone().unwrap();
+    assert_eq!((outcome.done.len(), outcome.skipped.len()), (3, 0));
+    assert!(!queue.paused && queue.problem.is_none() && queue.waiting.is_none());
+    assert_true(&engine).await;
+
+    // Given up, it is back in its place.
+    relay.mode.store(OFFLINE, Ordering::SeqCst);
+    trash(3);
+    assert!(index(&engine).in_trash(&id(&files[3])));
+    assert!(work(&engine).await.is_err());
+    engine.forget_waiting();
+    assert!(!index(&engine).in_trash(&id(&files[3])));
+    assert!(engine.queue().waiting.is_none() && !engine.queue().paused);
+    relay.mode.store(ONLINE, Ordering::SeqCst);
+    assert_true(&engine).await;
+}
+
+#[tokio::test]
+async fn trashing_does_not_wait_for_a_comparison() {
+    let setup = Setup::new().await;
+    for n in 0..90 {
+        setup.file(&setup.root, &format!("{n}.bin"), MB + 1).await;
+    }
+    let file = setup.file(&setup.root, "file.txt", 1000).await;
+    let engine = setup.signed_in().await;
+    scan(&engine).await;
+    assert!(index(&engine).to_compare().len() > 80);
+    let compare = engine.compare(|_| {});
+    let trash = async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        engine.add(Action::Trash(vec![id(&file)])).unwrap();
+        work(&engine).await.unwrap();
+        let left = index(&engine).to_compare().len();
+        assert!(left > 0, "the comparison was done first");
+    };
+    let (compared, ()) = tokio::join!(compare, trash);
+    compared.unwrap();
+    assert!(index(&engine).to_compare().is_empty());
+    assert_eq!(index(&engine).duplicates()[0].copies.len(), 90);
+    assert!(index(&engine).in_trash(&id(&file)));
+    assert_true(&engine).await;
+}
+
+#[tokio::test]
+async fn a_lock_forgets_what_waits() {
+    let setup = Setup::new().await;
+    let file = setup.file(&setup.root, "file.txt", 1000).await;
+    let engine = setup.signed_in().await;
+    scan(&engine).await;
+    engine.add(Action::Trash(vec![id(&file)])).unwrap();
+    engine.lock();
+    assert!(engine.add(Action::Trash(vec![id(&file)])).is_err());
+    assert!(engine.queue().waiting.is_none());
+    engine.unlock().unwrap();
+    assert!(!index(&engine).in_trash(&id(&file)));
+    assert!(!engine.work(|_| {}).await.unwrap());
+    assert_true(&engine).await;
+}
+
+#[tokio::test]
+async fn what_can_return_only_after_its_folder_returns_too() {
+    let setup = Setup::new().await;
+    let folder = setup.folder(&setup.root, "folder").await;
+    let file = setup.file(&folder, "file.txt", 1000).await;
+    let engine = setup.signed_in().await;
+    scan(&engine).await;
+    act(&engine, Action::Trash(vec![id(&file)])).await;
+    act(&engine, Action::Trash(vec![id(&folder)])).await;
+    let outcome = act(&engine, Action::Restore(vec![id(&folder), id(&file)])).await;
+    assert_eq!((outcome.done.len(), outcome.skipped.len()), (2, 0));
+    assert_eq!(index(&engine).total(&id(&folder)).files, 1);
     assert_true(&engine).await;
 }
