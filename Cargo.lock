@@ -5451,7 +5451,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "sift-bridge"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "jni 0.21.1",
  "rustls-platform-verifier",
@@ -5465,7 +5465,7 @@ dependencies = [
 
 [[package]]
 name = "sift-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
  "zeroize",
@@ -5473,7 +5473,7 @@ dependencies = [
 
 [[package]]
 name = "sift-desktop"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "directories",
  "iced",
@@ -5491,7 +5491,7 @@ dependencies = [
 
 [[package]]
 name = "sift-drive"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "aes-gcm",
  "async-trait",

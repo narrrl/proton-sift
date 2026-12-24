@@ -4,7 +4,7 @@
 # Build and install: cd packaging && makepkg -fi
 
 pkgname=proton-sift
-pkgver=0.1.1
+pkgver=0.1.2
 pkgrel=1
 pkgdesc="Unofficial app that shows what fills your Proton Drive and cleans it up"
 arch=('x86_64')

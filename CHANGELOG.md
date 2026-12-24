@@ -1,8 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.1.2
 
 - You stay signed in when the system's key store refuses to save a renewed session for a moment. Sift saves it again until it succeeds. Before, the next start asked for a new sign-in.
+- The OpenPGP library is updated and wipes secrets from memory in more places (rPGP 0.23.1).
 
 ## 0.1.1
 
