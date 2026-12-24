@@ -6,7 +6,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use proton_auth_rs::{SecretStore, StoredPassphrases, StoredSession};
+use proton_auth_rs::{SecretStore, SessionKeeper, StoredPassphrases, StoredSession};
 use proton_drive_rs::ProtonDriveClient;
 use proton_sdk::account::KeyPassphrases;
 use proton_sdk::config::ProtonClientConfiguration;
@@ -37,8 +37,8 @@ pub enum Status {
 /// lost. It cannot decrypt anything.
 struct Live {
     session: ProtonApiSession,
-    /// Whether renewed tokens are still to be stored.
-    keep: Arc<Mutex<bool>>,
+    /// Stores renewed tokens until the sign-out.
+    keeper: SessionKeeper,
 }
 
 /// The index and the actions on it that wait.
@@ -212,6 +212,7 @@ impl Engine {
             Ok(sign_in::Outcome::Verification(url)) => Ok(SignIn::Verification { url }),
             Ok(sign_in::Outcome::Finished(unlocked)) => {
                 let params = unlocked.resume_parameters().await;
+                let refresh = Zeroizing::new(params.refresh_token.clone());
                 let passphrases = encode(&StoredPassphrases::from(&unlocked.key_passphrases))?;
                 // The session last: with it stored, the app counts as signed in.
                 self.secrets.set(Secret::Passphrases.name(), &passphrases)?;
@@ -219,7 +220,7 @@ impl Engine {
                     Secret::Session.name(),
                     &encode(&StoredSession::from(params))?,
                 )?;
-                self.attach(unlocked.session);
+                self.attach(unlocked.session, &refresh);
                 self.open_with(unlocked.key_passphrases)?;
                 Ok(SignIn::Done)
             }
@@ -235,21 +236,15 @@ impl Engine {
         guard(&self.pending).take();
     }
 
-    fn attach(&self, session: ProtonApiSession) {
-        let keep = Arc::new(Mutex::new(true));
-        let (secrets, still, template) = (self.secrets.clone(), keep.clone(), session.clone());
-        session.http().set_on_tokens_refreshed(move |tokens| {
-            let still = guard(&still);
-            if *still
-                && let Ok(value) = encode(&StoredSession::from(
-                    template.resume_parameters_with(tokens),
-                ))
-                && secrets.set(Secret::Session.name(), &value).is_err()
-            {
-                tracing::warn!("renewed session could not be stored");
-            }
-        });
-        *guard(&self.live) = Some(Live { session, keep });
+    /// Use `session`, which is stored with the refresh token `refresh`.
+    fn attach(&self, session: ProtonApiSession, refresh: &str) {
+        let keeper = SessionKeeper::attach(
+            &session,
+            self.secrets.clone(),
+            Secret::Session.name(),
+            refresh,
+        );
+        *guard(&self.live) = Some(Live { session, keeper });
     }
 
     /// Fetch the keys from the key store and open the saved index. This is
@@ -260,9 +255,9 @@ impl Engine {
         }
         if guard(&self.live).is_none() {
             let saved = self.secret(Secret::Session)?.ok_or(Error::SignedOut)?;
-            let params = decode::<StoredSession>(&saved)?.resume_parameters();
-            let session = ProtonApiSession::resume(self.config.clone(), params)?;
-            self.attach(session);
+            let saved = decode::<StoredSession>(&saved)?;
+            let session = ProtonApiSession::resume(self.config.clone(), saved.resume_parameters())?;
+            self.attach(session, &saved.refresh_token);
         }
         // Gone after the device's lock screen was removed, for example.
         let passphrases = self
@@ -343,7 +338,7 @@ impl Engine {
         let live = guard(&self.live).take();
         if let Some(live) = &live {
             // From here on, no renewed token is stored.
-            *guard(&live.keep) = false;
+            live.keeper.retire();
         }
         let mut failed = None;
         for secret in Secret::ALL {

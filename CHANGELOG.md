@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- You stay signed in when the system's key store refuses to save a renewed session for a moment. Sift saves it again until it succeeds. Before, the next start asked for a new sign-in.
+
 ## 0.1.1
 
 - Space map: select several files and folders of a folder and move them to the trash together. Hold one on a phone, right-click it on a computer, or choose Select.
