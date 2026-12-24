@@ -17,7 +17,7 @@ optdepends=('gnome-keyring: keep the sign-in over the Secret Service API'
 conflicts=('proton-sift-bin' 'proton-sift-git')
 options=('!lto')
 source=("$pkgname-$pkgver.tar.gz::$_repo/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('SKIP')
+sha256sums=('3d5aa5d9b5abc2bb36886a80e0dcbfb480cd52c7b416168d9a92ce715caf0517')
 _srcname="proton-sift-$pkgver"
 
 prepare() {

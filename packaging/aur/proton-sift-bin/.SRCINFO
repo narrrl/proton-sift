@@ -30,6 +30,6 @@ pkgbase = proton-sift-bin
 	options = !strip
 	options = !debug
 	source = proton-sift_0.1.0-1_amd64.deb::https://github.com/narrrl/proton-sift/releases/download/v0.1.0/proton-sift_0.1.0-1_amd64.deb
-	sha256sums = SKIP
+	sha256sums = 85b1c4cb89f2710711f6ea44a1828aa6166a3897d12852f2bcdf290b3da2f431
 
 pkgname = proton-sift-bin

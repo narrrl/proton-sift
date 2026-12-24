@@ -19,7 +19,7 @@ conflicts=('proton-sift' 'proton-sift-git')
 options=('!strip' '!debug')
 # The Debian package holds the whole installed tree.
 source=("proton-sift_$pkgver-1_amd64.deb::$_repo/releases/download/v$pkgver/proton-sift_$pkgver-1_amd64.deb")
-sha256sums=('SKIP')
+sha256sums=('85b1c4cb89f2710711f6ea44a1828aa6166a3897d12852f2bcdf290b3da2f431')
 
 package() {
   bsdtar -xf "$srcdir/data.tar.zst" -C "$pkgdir"
