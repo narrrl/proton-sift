@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.1
+
+- Space map: select several files and folders of a folder and move them to the trash together. Hold one on a phone, right-click it on a computer, or choose Select.
+- After you move the open folder to the trash, the space map shows the folder above it. Before, it stayed in the trashed folder and there was no way back up.
+
 ## 0.1.0
 
 First public release, for Android, iOS, Linux and Windows.

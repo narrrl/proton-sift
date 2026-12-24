@@ -1,16 +1,21 @@
 package io.narl.protonsift.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -21,9 +26,10 @@ import uniffi.sift_bridge.MapTile
 
 @Composable
 internal fun MapPage(
-    shown: Shown, folder: String?, chosen: String?,
+    shown: Shown, folder: String?, chosen: String?, picked: Set<String>?,
     trail: (String) -> List<Crumb>, map: (width: Float, height: Float) -> List<MapTile>,
-    enter: (String?) -> Unit, choose: (String?) -> Unit, bar: @Composable () -> Unit,
+    enter: (String?) -> Unit, choose: (String?) -> Unit,
+    pick: (String) -> Unit, canPick: Boolean, bar: @Composable () -> Unit,
 ) {
     val way = remember(shown, folder) { folder?.let(trail).orEmpty() }
     val scroll = rememberScrollState()
@@ -42,15 +48,22 @@ internal fun MapPage(
         val tiles = remember(shown, folder, maxWidth, maxHeight) { map(maxWidth.value, maxHeight.value) }
         if (tiles.isEmpty()) Note("Nothing in here uses space.", Modifier.align(Alignment.Center))
         tiles.forEach { tile ->
-            Tile(tile, tile.id != null && tile.id == chosen) {
-                if (tile.folder) enter(tile.id) else choose(tile.id.takeIf { it != chosen })
+            val id = tile.id
+            Tile(tile, id != null && if (picked != null) id in picked else id == chosen, picked != null,
+                hold = if (canPick && id != null) ({ if (picked == null || id !in picked) pick(id) }) else null) {
+                when {
+                    id == null -> {}
+                    picked != null -> pick(id)
+                    tile.folder -> enter(id)
+                    else -> choose(id.takeIf { it != chosen })
+                }
             }
         }
     }
 }
 
 @Composable
-private fun Tile(tile: MapTile, chosen: Boolean, press: () -> Unit) {
+private fun Tile(tile: MapTile, marked: Boolean, picking: Boolean, hold: (() -> Unit)?, press: () -> Unit) {
     val place = Modifier.absoluteOffset(tile.x.dp, tile.y.dp).size(tile.width.dp, tile.height.dp).padding(1.dp)
         .semantics { contentDescription = "${tile.name}, ${tile.size}" }
     val colors = MaterialTheme.colorScheme
@@ -62,10 +75,21 @@ private fun Tile(tile: MapTile, chosen: Boolean, press: () -> Unit) {
             if (tile.height > 48) Text(tile.size, style = MaterialTheme.typography.labelSmall, maxLines = 1)
         }
     }
-    if (tile.id != null) Surface(press, place, shape = MaterialTheme.shapes.extraSmall,
+    val shape = MaterialTheme.shapes.extraSmall
+    if (tile.id != null) Surface(
+        place.clip(shape).semantics { if (picking) selected = marked }
+            .combinedClickable(role = Role.Button, onLongClickLabel = if (hold != null) "Select" else null,
+                onLongClick = hold, onClick = press),
+        shape = shape,
         color = if (tile.folder) colors.primaryContainer else colors.surfaceContainerHighest,
         contentColor = if (tile.folder) colors.onPrimaryContainer else colors.onSurface,
-        border = if (chosen) BorderStroke(2.dp, colors.primary) else null, content = label)
+        border = if (marked) BorderStroke(2.dp, colors.onSurface) else null) {
+        Box(Modifier.fillMaxSize()) {
+            label()
+            if (picking && marked) Icon(Icons.Default.CheckCircle, null,
+                Modifier.align(Alignment.BottomEnd).padding(4.dp).size(20.dp), colors.onSurface)
+        }
+    }
     // The many small ones shown as one.
-    else Surface(place, MaterialTheme.shapes.extraSmall, colors.surfaceContainerHighest, content = label)
+    else Surface(place, shape, colors.surfaceContainerHighest, content = label)
 }

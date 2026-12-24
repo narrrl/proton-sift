@@ -104,6 +104,7 @@ private struct MapPage: View {
 
     var body: some View {
         let trail = model.folder.map { model.trail($0) } ?? []
+        let canPick = model.moving == nil && model.folder.flatMap { model.item($0) }?.canPick == true
         NavigationStack {
             VStack(alignment: .leading, spacing: 8) {
                 if let scanning = model.scanning { ScanCard(model: model, scanning: scanning) }
@@ -124,10 +125,10 @@ private struct MapPage: View {
                 GeometryReader { space in
                     if model.shown != nil {
                         ForEach(Array(model.map(space.size).enumerated()), id: \.offset) { _, tile in
-                            TileView(tile: tile, chosen: tile.id != nil && tile.id == model.chosen) {
-                                if tile.folder { model.enter(tile.id) } else {
-                                    model.chosen = model.chosen == tile.id ? nil : tile.id
-                                }
+                            TileView(tile: tile, marked: marked(tile), picking: model.picked != nil) {
+                                press(tile)
+                            } hold: {
+                                if canPick, let id = tile.id, model.picked?.contains(id) != true { model.pick(id) }
                             }
                         }
                     }
@@ -139,33 +140,55 @@ private struct MapPage: View {
             .toolbar { Actions(model: model) }
         }
     }
+
+    private func marked(_ tile: MapTile) -> Bool {
+        guard let id = tile.id else { return false }
+        return model.picked?.contains(id) ?? (id == model.chosen)
+    }
+
+    private func press(_ tile: MapTile) {
+        guard let id = tile.id else { return }
+        if model.picked != nil { model.pick(id) } else if tile.folder { model.enter(id) } else {
+            model.chosen = model.chosen == id ? nil : id
+        }
+    }
 }
 
 private struct TileView: View {
     let tile: MapTile
-    let chosen: Bool
+    let marked: Bool
+    let picking: Bool
     let press: () -> Void
+    let hold: () -> Void
 
     var body: some View {
-        Button(action: press) {
-            VStack(alignment: .leading, spacing: 2) {
-                // Half a line of text helps nobody.
-                if tile.width > 44 && tile.height > 26 {
-                    Text(tile.name).font(.inter(12, semibold: true)).lineLimit(tile.height > 80 ? 2 : 1)
-                    if tile.height > 48 { Text(tile.size).font(.inter(11)).lineLimit(1) }
-                }
+        VStack(alignment: .leading, spacing: 2) {
+            // Half a line of text helps nobody.
+            if tile.width > 44 && tile.height > 26 {
+                Text(tile.name).font(.inter(12, semibold: true)).lineLimit(tile.height > 80 ? 2 : 1)
+                if tile.height > 48 { Text(tile.size).font(.inter(11)).lineLimit(1) }
             }
-            .padding(.horizontal, 6).padding(.vertical, 4)
-            .frame(width: CGFloat(max(tile.width - 2, 1)), height: CGFloat(max(tile.height - 2, 1)),
-                   alignment: .topLeading)
-            .background(tile.folder ? Palette.accentDim : Palette.track, in: RoundedRectangle(cornerRadius: 4))
-            .overlay { if chosen { RoundedRectangle(cornerRadius: 4).strokeBorder(Palette.accent, lineWidth: 2) } }
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 6).padding(.vertical, 4)
+        .frame(width: CGFloat(max(tile.width - 2, 1)), height: CGFloat(max(tile.height - 2, 1)),
+               alignment: .topLeading)
+        .background(tile.folder ? Palette.accentDim : Palette.track, in: RoundedRectangle(cornerRadius: 4))
+        .overlay { if marked { RoundedRectangle(cornerRadius: 4).strokeBorder(Palette.ink, lineWidth: 2) } }
+        .overlay(alignment: .bottomTrailing) {
+            if marked && picking {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(Palette.ink).padding(4)
+            }
+        }
+        .contentShape(Rectangle())
+        // A button would also count the end of a long press as a tap.
+        .onTapGesture(perform: press)
+        .onLongPressGesture(perform: hold)
         // The many small ones shown as one.
-        .disabled(tile.id == nil)
+        .allowsHitTesting(tile.id != nil)
         .offset(x: CGFloat(tile.x), y: CGFloat(tile.y))
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(tile.name), \(tile.size)")
+        .accessibilityAddTraits(tile.id == nil ? [] : marked ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction { press() }
     }
 }

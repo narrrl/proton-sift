@@ -113,6 +113,9 @@ pub struct Item {
     pub can_change: bool,
     /// Take new folders and what is moved.
     pub can_hold: bool,
+    /// Several things in this folder, or next to this file, can go to the
+    /// trash together.
+    pub can_pick: bool,
 }
 
 /// Older versions of a file.
@@ -594,6 +597,7 @@ impl Index {
         let top = root.id == entry.id;
         let mine = root.kind == RootKind::MyFiles;
         let computer = matches!(root.kind, RootKind::Computer { .. });
+        let trashable = mine || computer || root.kind == RootKind::Photos;
         let total = self.total(id);
         let detail = if entry.is_folder() {
             let files = count(total.files, "file", "files");
@@ -610,10 +614,24 @@ impl Index {
             name: self.name_of(id),
             detail,
             computer: top && computer,
-            can_trash: !top && (mine || computer || root.kind == RootKind::Photos),
+            can_trash: !top && trashable,
             can_change: !top && mine,
             can_hold: mine && entry.is_folder(),
+            can_pick: trashable,
         })
+    }
+
+    /// What was picked to go together, in words.
+    pub fn picked(&self, ids: &[Id]) -> String {
+        if ids.is_empty() {
+            return "Choose files and folders.".into();
+        }
+        let bytes = ids.iter().map(|id| self.total(id).bytes).sum();
+        format!(
+            "{}, {}",
+            count(ids.len() as u64, "item", "items"),
+            human_bytes(bytes)
+        )
     }
 
     /// Whether something can be moved into a folder.
@@ -866,6 +884,34 @@ mod tests {
         ] {
             assert_eq!(index.can_move(id, to), expected, "{id} to {to}");
         }
+    }
+
+    #[test]
+    fn a_trashed_folder_leads_to_the_one_above() {
+        let mut index = drive();
+        let way = ids(&["top", "a", "b"]);
+        assert_eq!(index.nearest(&way), Some("b".into()));
+        index.expect(&Action::Trash(ids(&["b"])), 5);
+        assert_eq!(index.nearest(&way), Some("a".into()));
+        index.expect(&Action::Trash(ids(&["a"])), 5);
+        assert_eq!(index.nearest(&way), Some("top".into()));
+        index.remove_root("top");
+        assert_eq!(index.nearest(&way), None);
+        // The trash itself can be on the map.
+        assert_eq!(index.nearest(&ids(&["trash"])), Some("trash".into()));
+        assert_eq!(index.nearest(&[]), None);
+    }
+
+    #[test]
+    fn several_are_picked_where_they_can_be_trashed() {
+        let index = drive();
+        let can = |id| index.item(id).unwrap().can_pick;
+        assert!(can("top") && can("a") && can("c") && can("pc"));
+        assert!(!can("trash") && !can("t"));
+        assert_eq!(
+            index.picked(&ids(&["b", "d"])),
+            format!("2 items, {}", human_bytes(2 * index.total("d").bytes))
+        );
     }
 
     #[test]

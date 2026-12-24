@@ -36,6 +36,11 @@ pub enum Message {
     Flip(Id),
     /// Show a file of the map in the bar above it.
     Choose(Option<Id>),
+    /// Pick several things of the map.
+    StartPicking,
+    StopPicking,
+    /// Pick this one too, or no longer.
+    Pick(Id),
     StartRename(Id),
     StartFolder(Id),
     Name(String),
@@ -60,6 +65,9 @@ pub struct Manage {
     flipped: HashSet<Id>,
     /// The file of the map that the bar shows, instead of the open folder.
     pub item: Option<Id>,
+    /// What was picked on the map to go together. `None` when nothing is being
+    /// picked.
+    pub picked: Option<Vec<Id>>,
     naming: Option<(Naming, String)>,
     /// On its way to another folder.
     moving: Option<Id>,
@@ -97,7 +105,28 @@ impl Manage {
     /// Another folder is on the map.
     pub fn left_item(&mut self) {
         self.item = None;
+        self.picked = None;
         self.naming = None;
+    }
+
+    /// Whether a tile of the map has a mark.
+    pub fn marks(&self, id: &Id) -> bool {
+        match &self.picked {
+            Some(picked) => picked.contains(id),
+            None => self.item.as_ref() == Some(id),
+        }
+    }
+
+    /// Something picked can be gone after an update.
+    pub fn keep_picked(&mut self, index: &Index) {
+        if let Some(picked) = &mut self.picked {
+            picked.retain(|id| index.item(id).is_some_and(|item| item.can_trash));
+        }
+    }
+
+    pub fn pick_for_demo(&mut self, index: &Index, folder: &str) {
+        let tiles = index.map(Some(folder), 800.0, 500.0).into_iter();
+        self.picked = Some(tiles.filter_map(|tile| tile.id).take(2).collect());
     }
 
     /// What waits and what was done, each as a line above the page.
@@ -191,6 +220,7 @@ impl App {
             self.manage.moving = None;
         }
         self.manage.item = None;
+        self.manage.picked = None;
         self.change(|engine| engine.add(action))
     }
 
@@ -269,6 +299,23 @@ impl App {
             Message::Choose(id) => {
                 self.manage.naming = None;
                 self.manage.item = id;
+            }
+            Message::StartPicking => {
+                self.manage.picked = Some(self.manage.item.take().into_iter().collect());
+            }
+            Message::StopPicking => self.manage.picked = None,
+            Message::Pick(_) if self.manage.moving.is_some() => {}
+            Message::Pick(id) => {
+                // The first one goes along with the file that was chosen.
+                let before = self.manage.picked.is_some();
+                let chosen = self.manage.item.take();
+                let picked = self.manage.picked.get_or_insert_default();
+                picked.extend(chosen.filter(|chosen| *chosen != id));
+                match picked.iter().position(|one| *one == id) {
+                    Some(at) if before => drop(picked.remove(at)),
+                    _ => picked.push(id),
+                }
+                self.manage.naming = None;
             }
             Message::StartRename(id) => {
                 let name = self.index().map(|index| index.name_of(&id));
@@ -361,6 +408,22 @@ impl App {
                 .into(),
             );
         }
+        if let Some(picked) = &self.manage.picked {
+            let trash = Message::Ask(Action::Trash(picked.clone()));
+            return Some(
+                row![
+                    text(index.picked(picked)).size(13).width(Length::Fill),
+                    button(text("Move to trash").size(13))
+                        .on_press_maybe((!picked.is_empty()).then(|| send(trash)))
+                        .padding([6, 12])
+                        .style(design::primary),
+                    small("Cancel", Some(Message::StopPicking)),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .into(),
+            );
+        }
         let item = index.item(self.manage.item.as_ref().or(self.at.as_ref())?)?;
         let id = item.id.clone();
         let mut line = row![
@@ -373,6 +436,9 @@ impl App {
         let mut offer = |label, message| {
             line = std::mem::replace(&mut line, row![]).push(small(label, Some(message)));
         };
+        if item.can_pick {
+            offer("Select", Message::StartPicking);
+        }
         if item.can_hold {
             offer("New folder", Message::StartFolder(id.clone()));
         }

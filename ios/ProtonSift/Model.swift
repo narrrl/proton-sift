@@ -48,6 +48,9 @@ final class SiftModel {
     var notice: String?
     /// The file chosen on the map.
     var chosen: String?
+    /// What was picked on the map to go together, or `nil` when nothing is
+    /// being picked.
+    private(set) var picked: Set<String>?
     /// What is on its way to another folder.
     var moving: String?
     /// Copies whose tick was changed by hand.
@@ -56,6 +59,8 @@ final class SiftModel {
     private let secrets = KeychainSecretStore()
     private var sift: Sift?
     private var leftAt: Date?
+    /// The folders down to the one on the map, itself included.
+    private var way: [String] = []
     /// Asks iOS for the time to finish what waits after the app left.
     private var finishing = UIBackgroundTaskIdentifier.invalid
     /// So that an older state never replaces a newer one.
@@ -152,6 +157,7 @@ final class SiftModel {
 
     func perform(_ action: Action) {
         chosen = nil
+        picked = nil
         if case .move = action { moving = nil }
         change { try $0.add(action: action) }
     }
@@ -208,6 +214,26 @@ final class SiftModel {
         }
     }
 
+    /// Pick several things on the map, starting with the chosen file.
+    func startPicking() {
+        picked = chosen.map { [$0] } ?? []
+        chosen = nil
+    }
+
+    func stopPicking() { picked = nil }
+
+    /// Pick this one too, or no longer.
+    func pick(_ id: String) {
+        if picked == nil { startPicking() } else if picked?.contains(id) == true {
+            picked?.remove(id)
+            return
+        }
+        picked?.insert(id)
+    }
+
+    /// What was picked, in words.
+    func said(ofPicked ids: Set<String>) -> String { sift?.picked(picked: Array(ids)) ?? "" }
+
     func flip(_ copy: String) {
         if flipped.remove(copy) == nil { flipped.insert(copy) }
     }
@@ -255,7 +281,14 @@ final class SiftModel {
         guard let found else { return }
         shown = found
         // The folder on the map can be gone after an update, or in the trash.
-        if let folder, item(folder) == nil { self.folder = nil }
+        let next = sift.nearest(way: way)
+        if next != folder {
+            folder = next
+            chosen = nil
+            picked = nil
+        }
+        way = next.map { trail($0).map(\.id) } ?? []
+        picked = picked?.filter { item($0)?.canTrash == true }
     }
 
     func map(_ size: CGSize) -> [MapTile] {
@@ -267,7 +300,9 @@ final class SiftModel {
     /// Show a folder on the map, or the whole Drive.
     func enter(_ next: String?) {
         folder = next
+        way = next.map { trail($0).map(\.id) } ?? []
         chosen = nil
+        picked = nil
         tab = .map
     }
 
@@ -276,10 +311,12 @@ final class SiftModel {
     private func closed(_ next: Screen) {
         shown = nil
         folder = nil
+        way = []
         asked = nil
         queue = nothingWaits
         notice = nil
         chosen = nil
+        picked = nil
         moving = nil
         flipped = []
         tab = .overview

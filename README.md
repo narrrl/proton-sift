@@ -13,7 +13,7 @@ This is an unofficial app. It is not made or endorsed by Proton.
 
 ## What it does
 
-- **Space map:** every folder as an area as big as what it holds. Create, rename and move folders on it.
+- **Space map:** every folder as an area as big as what it holds. Create, rename and move folders on it, or select several things and move them to the trash together.
 - **Big chunks:** what would free the most space and is least likely to be missed, with the reason. Empty folders too.
 - **Duplicates:** files and whole folders with the same content, found by the checksums Proton keeps. Sift suggests which copy to keep.
 - **Older versions:** how much they use, and a way to delete them.

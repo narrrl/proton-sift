@@ -43,10 +43,11 @@ private val Tab.icon: ImageVector get() = when (this) {
 @Composable
 internal fun MainScreen(model: SiftModel) {
     var leaving by remember { mutableStateOf(false) }
-    // On the map, back goes up a folder first.
+    // On the map, back drops what was picked, then goes up a folder.
     BackHandler(model.tab != Tab.Overview) {
         val folder = model.folder
-        if (model.tab == Tab.Map && folder != null) model.enter(model.trail(folder).dropLast(1).lastOrNull()?.id)
+        if (model.tab == Tab.Map && model.picked != null) model.stopPicking()
+        else if (model.tab == Tab.Map && folder != null) model.enter(model.trail(folder).dropLast(1).lastOrNull()?.id)
         else model.tab = Tab.Overview
     }
     Scaffold(
@@ -69,8 +70,10 @@ internal fun MainScreen(model: SiftModel) {
             if (scanning != null) ScanCard(scanning, false, model::stopScan)
             Problem(model.problem)
             Waiting(model)
-            MapPage(shown, model.folder, model.chosen, model::trail, model::map, model::enter,
-                choose = { model.chosen = it }) { ItemBar(model) }
+            val canPick = remember(shown, model.folder) { model.folder?.let(model::item)?.canPick == true }
+            MapPage(shown, model.folder, model.chosen, model.picked, model::trail, model::map, model::enter,
+                choose = { model.chosen = it }, pick = model::pick,
+                canPick = canPick && model.moving == null) { ItemBar(model) }
         } else key(model.tab) {
             Column(page.verticalScroll(rememberScrollState()).padding(16.dp, 4.dp, 16.dp, 24.dp),
                 gap, Alignment.CenterHorizontally) {

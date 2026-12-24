@@ -2964,7 +2964,8 @@ dependencies = [
 [[package]]
 name = "proton-auth-rs"
 version = "0.7.1"
-source = "git+https://github.com/narrrl/proton-rs?rev=96183ab1fde4d2bc33172307f4e5c2cc53d213ef#96183ab1fde4d2bc33172307f4e5c2cc53d213ef"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "469250865f7e5b712a6c336c839a15327dc34e4a5d6fd6375b4ca5e463217b26"
 dependencies = [
  "proton-sdk",
  "serde",
@@ -3938,7 +3939,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "sift-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "zeroize",
@@ -3946,7 +3947,7 @@ dependencies = [
 
 [[package]]
 name = "sift-drive"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aes-gcm",
  "async-trait",
