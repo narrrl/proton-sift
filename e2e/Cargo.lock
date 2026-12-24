@@ -3980,6 +3980,7 @@ dependencies = [
  "sift-drive",
  "tempfile",
  "tokio",
+ "tracing-subscriber",
 ]
 
 [[package]]

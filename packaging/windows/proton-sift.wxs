@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  The Windows installer, built on Linux by scripts/build-windows.sh with
+  msitools' wixl, which speaks the WiX v3 schema.
+
+  Never change the UpgradeCode or a component's Guid: they are what lets a new
+  version replace an installed one instead of installing beside it.
+
+  There is no dialog UI (WiX's UI extension has no wixl equivalent): the
+  installer shows the plain Windows Installer progress and installs into
+  Program Files.
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+
+  <Product Id="*"
+           Name="Proton Sift"
+           Language="1033"
+           Version="$(var.Version)"
+           Manufacturer="Nils Pukropp"
+           UpgradeCode="497645b1-1b14-4b30-8a31-4a287dee5657">
+
+    <Package InstallerVersion="500"
+             Compressed="yes"
+             InstallScope="perMachine"
+             Manufacturer="Nils Pukropp"
+             Description="See what fills your Proton Drive and clean it up" />
+
+    <!-- Remove the old version before the new files land: the reverse order
+         lets the old version's uninstall delete files the new one just wrote. -->
+    <Upgrade Id="497645b1-1b14-4b30-8a31-4a287dee5657">
+      <UpgradeVersion Minimum="0.0.0" IncludeMinimum="yes"
+                      Maximum="$(var.Version)" IncludeMaximum="yes"
+                      Property="OLDERVERSIONBEINGUPGRADED" />
+      <UpgradeVersion Minimum="$(var.Version)" IncludeMinimum="no"
+                      OnlyDetect="yes"
+                      Property="NEWERVERSIONDETECTED" />
+    </Upgrade>
+    <Condition Message="A newer version of Proton Sift is already installed.">
+      NOT NEWERVERSIONDETECTED
+    </Condition>
+    <InstallExecuteSequence>
+      <RemoveExistingProducts After="InstallInitialize" />
+    </InstallExecuteSequence>
+
+    <Media Id="1" Cabinet="proton_sift.cab" EmbedCab="yes" />
+
+    <Icon Id="proton-sift.ico" SourceFile="$(var.IconFile)" />
+    <Property Id="ARPPRODUCTICON" Value="proton-sift.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/narrrl/proton-sift" />
+    <Property Id="ARPNOREPAIR" Value="1" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLDIR" Name="Proton Sift">
+          <Component Id="App" Guid="6c70dd3b-12be-49aa-9730-9201dc9a0df8" Win64="yes">
+            <File Id="App" Name="proton-sift.exe" Source="$(var.Payload)/proton-sift.exe" KeyPath="yes" />
+            <File Id="License" Name="LICENSE.txt" Source="$(var.Payload)/LICENSE.txt" />
+            <File Id="Notice" Name="NOTICE.txt" Source="$(var.Payload)/NOTICE.txt" />
+          </Component>
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <!-- An explicit Target makes wixl write a plain shortcut rather than an
+             advertised one. No Icon: a shortcut icon lives under
+             C:\Windows\Installer\{ProductCode} and vanishes with every upgrade;
+             without one the exe's own icon shows. -->
+        <Component Id="StartMenuShortcut" Guid="df4e44fb-d8ed-4eb7-a703-b0ccc8b5cb71" Win64="yes">
+          <Shortcut Id="StartMenuShortcut"
+                    Name="Proton Sift"
+                    Description="See what fills your Proton Drive"
+                    Target="[INSTALLDIR]proton-sift.exe"
+                    WorkingDirectory="INSTALLDIR" />
+          <RegistryValue Root="HKLM" Key="Software\narl\Proton Sift"
+                         Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </Directory>
+
+    <Feature Id="Main" Level="1">
+      <ComponentRef Id="StartMenuShortcut" />
+      <ComponentRef Id="App" />
+    </Feature>
+  </Product>
+</Wix>
