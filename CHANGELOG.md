@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.3
 
 - Details of files in many folders come with far fewer requests to Proton (proton-sdk 0.19).
 
