@@ -27,7 +27,7 @@ checksum = "fc0fc36d7440d015b45468ba08a21e80e056ebbd014c611c6298bb7503e04bd1"
 dependencies = [
  "cipher",
  "cpubits",
- "cpufeatures 0.3.2",
+ "cpufeatures",
  "zeroize",
 ]
 
@@ -144,7 +144,7 @@ checksum = "134c52ddac6d63c576bef8168db10c83c49c26444ecbc68060fef078925a901c"
 dependencies = [
  "base64ct",
  "blake2",
- "cpufeatures 0.3.2",
+ "cpufeatures",
  "password-hash",
  "zeroize",
 ]
@@ -366,15 +366,6 @@ dependencies = [
 
 [[package]]
 name = "block-buffer"
-version = "0.10.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3078c7629b62d3f0439517fa394996acacc5cbc91c5a20d8c658e77abd503a71"
-dependencies = [
- "generic-array",
-]
-
-[[package]]
-name = "block-buffer"
 version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "43e7eabd7bc4da18c621ff9b7b3c6709f373bc4894616cdc37a72d4cf98b5e88"
@@ -412,7 +403,7 @@ dependencies = [
  "elliptic-curve",
  "primefield",
  "primeorder",
- "sha2 0.11.3",
+ "sha2",
 ]
 
 [[package]]
@@ -425,7 +416,7 @@ dependencies = [
  "elliptic-curve",
  "primefield",
  "primeorder",
- "sha2 0.11.3",
+ "sha2",
 ]
 
 [[package]]
@@ -534,7 +525,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65c35e4b699c7e15ccbe7ee35c005e4fc0a278d22238a2857e6ce2dadeda1b06"
 dependencies = [
  "cfg-if",
- "cpufeatures 0.3.2",
+ "cpufeatures",
  "rand_core 0.10.1",
 ]
 
@@ -558,7 +549,7 @@ version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "45b4c992923b8e9b6bbf40cbc26a6e531c07c128d8baf2ec9ff67fddbfaf88b5"
 dependencies = [
- "block-buffer 0.12.3",
+ "block-buffer",
  "crypto-common 0.2.2",
  "inout",
 ]
@@ -716,15 +707,6 @@ checksum = "15b85f9c39137c3a891689859392b1bd49812121d0d61c9caf00d46ed5ce06ae"
 
 [[package]]
 name = "cpufeatures"
-version = "0.2.17"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "59ed5838eebb26a2bb2e58f6d5b5316989ae9d08bab10e0e6d103e656d1b0280"
-dependencies = [
- "libc",
-]
-
-[[package]]
-name = "cpufeatures"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "792875f53bfca91efff5671af88fdc4e2522c9f2252002f23045316c3aaaba4f"
@@ -854,7 +836,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f"
 dependencies = [
  "cfg-if",
- "cpufeatures 0.3.2",
+ "cpufeatures",
  "curve25519-dalek-derive",
  "digest 0.11.3",
  "fiat-crypto",
@@ -998,9 +980,7 @@ version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
 dependencies = [
- "block-buffer 0.10.4",
  "crypto-common 0.1.7",
- "subtle",
 ]
 
 [[package]]
@@ -1009,7 +989,7 @@ version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
 dependencies = [
- "block-buffer 0.12.3",
+ "block-buffer",
  "const-oid",
  "crypto-common 0.2.2",
  "ctutils",
@@ -1052,7 +1032,7 @@ dependencies = [
  "digest 0.11.3",
  "pkcs8",
  "rfc6979",
- "sha2 0.11.3",
+ "sha2",
  "signature",
  "zeroize",
 ]
@@ -1110,7 +1090,7 @@ dependencies = [
  "ed25519",
  "rand_core 0.10.1",
  "serde",
- "sha2 0.11.3",
+ "sha2",
  "signature",
  "subtle",
  "zeroize",
@@ -1647,16 +1627,7 @@ version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4aaa26c720c68b866f2c96ef5c1264b3e6f473fe5d4ce61cd44bbe913e553018"
 dependencies = [
- "hmac 0.13.0",
-]
-
-[[package]]
-name = "hmac"
-version = "0.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
-dependencies = [
- "digest 0.10.7",
+ "hmac",
 ]
 
 [[package]]
@@ -2079,7 +2050,7 @@ dependencies = [
  "ecdsa",
  "elliptic-curve",
  "primeorder",
- "sha2 0.11.3",
+ "sha2",
  "wnaf",
 ]
 
@@ -2090,7 +2061,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "28996985e93b439ec41d932c04b414f8cdfacc0d6b7e98814eee1fe68f1eceb8"
 dependencies = [
  "cfg-if",
- "cpufeatures 0.3.2",
+ "cpufeatures",
  "hybrid-array",
 ]
 
@@ -2322,7 +2293,7 @@ version = "0.3.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9925a4d0a6f32ee14147ecbc92a268e7caf4d763225c7c71241d2bae0ac61d4c"
 dependencies = [
- "cpufeatures 0.3.2",
+ "cpufeatures",
  "hybrid-array",
  "keccak",
  "kem",
@@ -2618,7 +2589,7 @@ dependencies = [
  "elliptic-curve",
  "primefield",
  "primeorder",
- "sha2 0.11.3",
+ "sha2",
 ]
 
 [[package]]
@@ -2632,7 +2603,7 @@ dependencies = [
  "fiat-crypto",
  "primefield",
  "primeorder",
- "sha2 0.11.3",
+ "sha2",
 ]
 
 [[package]]
@@ -2646,7 +2617,7 @@ dependencies = [
  "elliptic-curve",
  "primefield",
  "primeorder",
- "sha2 0.11.3",
+ "sha2",
 ]
 
 [[package]]
@@ -2740,7 +2711,8 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "pgp"
-version = "0.23.0"
+version = "0.23.1"
+source = "git+https://github.com/narrrl/rpgp?rev=03c2eb395a1a0f3b9dc5d15d1f946358a546db75#03c2eb395a1a0f3b9dc5d15d1f946358a546db75"
 dependencies = [
  "aead",
  "aes",
@@ -2796,9 +2768,9 @@ dependencies = [
  "replace_with",
  "ripemd",
  "rsa",
- "sha1 0.11.0",
+ "sha1",
  "sha1-checked",
- "sha2 0.11.3",
+ "sha2",
  "sha3",
  "signature",
  "slh-dsa",
@@ -2850,7 +2822,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f0fa31d631f2b2cb2a544d0aa321ce847a94764d701ca2becc411138b93d49cd"
 dependencies = [
  "cpubits",
- "cpufeatures 0.3.2",
+ "cpufeatures",
  "universal-hash",
  "zeroize",
 ]
@@ -2963,14 +2935,15 @@ dependencies = [
 
 [[package]]
 name = "proton-auth-rs"
-version = "0.7.1"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "469250865f7e5b712a6c336c839a15327dc34e4a5d6fd6375b4ca5e463217b26"
+checksum = "897e28140055e76996e300a12a06f64b83b36e547bf0db5cdf5886366e21a114"
 dependencies = [
  "proton-sdk",
  "serde",
  "serde_json",
  "thiserror 2.0.24",
+ "tracing",
  "zeroize",
 ]
 
@@ -2986,9 +2959,9 @@ dependencies = [
 
 [[package]]
 name = "proton-drive-rs"
-version = "0.18.0"
+version = "0.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4a17c68c88cc171d5dd7a8858d05ce677f1ee605cdda74e41651275c822de266"
+checksum = "5478bc921c1a8c7aa6e05cf8eb468250565f03f2bd97e648eb176a74206016e4"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -2997,7 +2970,7 @@ dependencies = [
  "futures",
  "getrandom 0.4.4",
  "hex",
- "hmac 0.13.0",
+ "hmac",
  "lru",
  "pgp",
  "proton-sdk",
@@ -3005,8 +2978,8 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_repr",
- "sha1 0.11.0",
- "sha2 0.11.3",
+ "sha1",
+ "sha2",
  "thiserror 2.0.24",
  "tokio",
  "tracing",
@@ -3014,9 +2987,9 @@ dependencies = [
 
 [[package]]
 name = "proton-drive-tree-rs"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e317f0d8dbe03d48885008ae4ab4028a8b01e82b46fb5bc4a03dbe211bb628f3"
+checksum = "092b7eab61bb245eb764a4c40e1d63508bb0af1630556e5c0148d6a601ea32cb"
 dependencies = [
  "async-trait",
  "futures",
@@ -3029,9 +3002,9 @@ dependencies = [
 
 [[package]]
 name = "proton-sdk"
-version = "0.18.0"
+version = "0.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bd33b6dddab071da2903a6100f10c578c4fc683d4526141c05be1a74f6ab0d06"
+checksum = "783948d8d0b01363826fc14beae5426e0af62a9698dda6f7f323c5ef401ca2eb"
 dependencies = [
  "aes-gcm",
  "async-trait",
@@ -3043,7 +3016,7 @@ dependencies = [
  "getrandom 0.4.4",
  "hex",
  "hkdf",
- "hmac 0.13.0",
+ "hmac",
  "lru",
  "num-bigint 0.5.1",
  "num-traits",
@@ -3053,7 +3026,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_repr",
- "sha2 0.11.3",
+ "sha2",
  "thiserror 2.0.24",
  "tokio",
  "tracing",
@@ -3065,7 +3038,7 @@ name = "psh-api"
 version = "0.1.0"
 dependencies = [
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "futures-util",
  "hex",
@@ -3091,7 +3064,7 @@ dependencies = [
  "hex",
  "object_store",
  "psh-domain",
- "sha2 0.10.9",
+ "sha2",
  "tokio",
 ]
 
@@ -3117,15 +3090,15 @@ name = "psh-domain"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "hex",
- "hmac 0.12.1",
+ "hmac",
  "psh-srp",
  "serde",
- "sha1 0.10.7",
- "sha2 0.10.9",
+ "sha1",
+ "sha2",
  "subtle",
  "thiserror 2.0.24",
  "tracing",
@@ -3151,7 +3124,7 @@ dependencies = [
 name = "psh-provision"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "pgp",
  "proton-sdk",
  "psh-domain",
@@ -3167,12 +3140,12 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "clap",
  "ed25519-dalek",
  "figment",
  "flate2",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "hex",
  "humantime",
  "humantime-serde",
@@ -3192,7 +3165,7 @@ dependencies = [
  "rpassword",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2",
  "subtle",
  "tar",
  "tokio",
@@ -3209,11 +3182,11 @@ dependencies = [
 name = "psh-srp"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
- "getrandom 0.3.4",
+ "base64 0.23.1",
+ "getrandom 0.4.4",
  "num-bigint 0.4.8",
  "num-traits",
- "sha2 0.10.9",
+ "sha2",
  "subtle",
  "thiserror 2.0.24",
  "zeroize",
@@ -3479,7 +3452,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4a459cddafb3fe76b31fd8f1108007566c40301feb64dc7b54656eb7388172b"
 dependencies = [
  "crypto-bigint",
- "hmac 0.13.0",
+ "hmac",
 ]
 
 [[package]]
@@ -3527,9 +3500,9 @@ dependencies = [
  "crypto-common 0.2.2",
  "crypto-primes",
  "digest 0.11.3",
- "hmac 0.13.0",
+ "hmac",
  "rand_core 0.10.1",
- "sha2 0.11.3",
+ "sha2",
  "signature",
  "zeroize",
 ]
@@ -3847,23 +3820,12 @@ dependencies = [
 
 [[package]]
 name = "sha1"
-version = "0.10.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a978451301f4db1d02937a4ab3ccce137717b81826e79b7d49ffe3244a13c3b8"
-dependencies = [
- "cfg-if",
- "cpufeatures 0.2.17",
- "digest 0.10.7",
-]
-
-[[package]]
-name = "sha1"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aacc4cc499359472b4abe1bf11d0b12e688af9a805fa5e3016f9a386dc2d0214"
 dependencies = [
  "cfg-if",
- "cpufeatures 0.3.2",
+ "cpufeatures",
  "digest 0.11.3",
 ]
 
@@ -3874,19 +3836,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "791ea67ee2842fadd3df7482d5dcd572968573f7c2359adf2328b8d4c271de49"
 dependencies = [
  "digest 0.11.3",
- "sha1 0.11.0",
+ "sha1",
  "zeroize",
-]
-
-[[package]]
-name = "sha2"
-version = "0.10.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
-dependencies = [
- "cfg-if",
- "cpufeatures 0.2.17",
- "digest 0.10.7",
 ]
 
 [[package]]
@@ -3896,7 +3847,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
 dependencies = [
  "cfg-if",
- "cpufeatures 0.3.2",
+ "cpufeatures",
  "digest 0.11.3",
 ]
 
@@ -3939,7 +3890,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "sift-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
  "zeroize",
@@ -3947,7 +3898,7 @@ dependencies = [
 
 [[package]]
 name = "sift-drive"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "aes-gcm",
  "async-trait",
@@ -4030,11 +3981,11 @@ checksum = "0dd7976c8380341ee0de5d3f492465e8dd7d4f8a8d77819676346de9143313a8"
 dependencies = [
  "const-oid",
  "digest 0.11.3",
- "hmac 0.13.0",
+ "hmac",
  "hybrid-array",
  "pkcs8",
  "rand_core 0.10.1",
- "sha2 0.11.3",
+ "sha2",
  "shake",
  "signature",
  "typenum",
@@ -4164,7 +4115,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
- "sha2 0.11.3",
+ "sha2",
  "smallvec",
  "thiserror 2.0.24",
  "tokio",
@@ -4202,7 +4153,7 @@ dependencies = [
  "quote",
  "serde",
  "serde_json",
- "sha2 0.11.3",
+ "sha2",
  "sqlx-core",
  "sqlx-postgres",
  "sqlx-sqlite",
@@ -4231,8 +4182,8 @@ dependencies = [
  "log",
  "percent-encoding",
  "serde",
- "sha1 0.11.0",
- "sha2 0.11.3",
+ "sha1",
+ "sha2",
  "sqlx-core",
  "thiserror 2.0.24",
  "tracing",
@@ -4256,7 +4207,7 @@ dependencies = [
  "futures-util",
  "hex",
  "hkdf",
- "hmac 0.13.0",
+ "hmac",
  "itoa",
  "log",
  "md-5",
@@ -4264,7 +4215,7 @@ dependencies = [
  "rand 0.10.5",
  "serde",
  "serde_json",
- "sha2 0.11.3",
+ "sha2",
  "smallvec",
  "sqlx-core",
  "stringprep",

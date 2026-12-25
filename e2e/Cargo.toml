@@ -16,8 +16,8 @@ publish = false
 sift-core = { path = "../crates/sift-core" }
 sift-drive = { path = "../crates/sift-drive" }
 psh-conformance = { path = "../../axion/crates/psh-conformance" }
-proton-drive-rs = "0.18"
-proton-sdk = "0.18"
+proton-drive-rs = "0.19.0"
+proton-sdk = "0.19.0"
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "std"] }

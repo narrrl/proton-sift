@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Details of files in many folders come with far fewer requests to Proton (proton-sdk 0.19).
+
 ## 0.1.2
 
 - You stay signed in when the system's key store refuses to save a renewed session for a moment. Sift saves it again until it succeeds. Before, the next start asked for a new sign-in.

@@ -15,10 +15,10 @@ repository = "https://github.com/narrrl/proton-sift"
 [workspace.dependencies]
 sift-core = { path = "crates/sift-core" }
 sift-drive = { path = "crates/sift-drive" }
-proton-sdk = "0.18"
-proton-drive-rs = "0.18"
-proton-drive-tree-rs = "0.6"
-proton-auth-rs = "0.7.2"
+proton-sdk = "0.19.0"
+proton-drive-rs = "0.19.0"
+proton-drive-tree-rs = "0.7.0"
+proton-auth-rs = "0.8.0"
 proton-base-rs = "0.2"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
