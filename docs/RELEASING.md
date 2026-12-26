@@ -18,7 +18,17 @@ A release is a `v<version>` tag on `main`. The release workflow checks the versi
 | `proton-sift-<version>-ios.ipa` | Not signed. SideStore or AltStore sign it with your own Apple ID |
 | `.deb`, `.rpm` | `scripts/package-linux.sh`, on Ubuntu 24.04. Not signed |
 | `.msi`, `-windows.zip` | `scripts/build-windows.sh`. Not signed, so Windows warns about it |
+| `proton-sift-<version>-sbom.cdx.json` | A CycloneDX list of every crate in `Cargo.lock` |
 | `SHA256SUMS` | Checksums of all of them |
+
+GitHub also keeps a signed record of the run that built each file. After publishing, the workflow downloads the release, verifies every file and installs the `.deb` in a clean Ubuntu. The AUR packages wait for that. These steps are shared by the apps and live in [proton-rs](https://github.com/narrrl/proton-rs/tree/main/.github/actions).
+
+To check a download yourself, for each release after 0.1.3:
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS
+gh attestation verify proton-sift_*_amd64.deb --repo narrrl/proton-sift
+```
 
 ## Secrets and variables
 
