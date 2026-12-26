@@ -48,6 +48,8 @@ jobs:
           key: android
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
+          # The default cache of this action is not open source.
+          cache-provider: basic
           gradle-version: '8.14.8'
       # The action's default package list includes "tools", which the SDK
       # repository no longer offers, so name the packages explicitly.
