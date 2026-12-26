@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Reading the details of photos, and of files to compare, uses all processor cores (proton-sdk 0.19.2).
+
 ## 0.1.3
 
 - Details of files in many folders come with far fewer requests to Proton (proton-sdk 0.19).
