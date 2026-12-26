@@ -59,12 +59,12 @@ jobs:
           ! grep -q '^\[patch\.crates-io\]' Cargo.toml ||
             { echo "::error::Cargo.toml carries [patch.crates-io]; releases build against the registry"; exit 1; }
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: '1.96'
           components: rustfmt, clippy
       - run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
-      - uses: Swatinem/rust-cache@v2.9.1
+      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
       - name: Rust checks
         run: |
           cargo fmt --all --check
@@ -81,17 +81,17 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: '1.96'
           targets: aarch64-linux-android, x86_64-linux-android
-      - uses: Swatinem/rust-cache@v2.9.1
+      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
         with:
           key: android-ndk-${{ env.NDK_VERSION }}-cargo-ndk-${{ env.CARGO_NDK_VERSION }}
           cache-on-failure: true
       # The action's default package list includes "tools", which the SDK
       # repository no longer offers, so name the packages explicitly.
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
         with:
           packages: platform-tools ndk;${{ env.NDK_VERSION }} build-tools;${{ env.BUILD_TOOLS }} platforms;android-36
           log-accepted-android-sdk-licenses: false
@@ -100,7 +100,7 @@ jobs:
           if ! cargo ndk --version 2>/dev/null | grep -Fxq "cargo-ndk ${CARGO_NDK_VERSION}"; then
             cargo install cargo-ndk --version "${CARGO_NDK_VERSION}" --locked
           fi
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
         with:
           gradle-version: '8.14.8'
 
@@ -147,11 +147,11 @@ jobs:
     runs-on: ${{ vars.MACOS_RUNNER || 'macos-15' }}
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: '1.96'
           targets: aarch64-apple-ios
-      - uses: Swatinem/rust-cache@v2.9.1
+      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
       - name: Install XcodeGen
         run: command -v xcodegen || brew install xcodegen
       - name: Build the .ipa
@@ -174,17 +174,22 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           path: artifacts
           merge-multiple: true
-      - name: Checksums
-        run: |
-          cd artifacts
-          sha256sum * > SHA256SUMS
-          cat SHA256SUMS
+      # Adds the list of crates and SHA256SUMS, and attests that this workflow
+      # built the files, so that `gh attestation verify` can tell.
+      - name: Checksums, SBOM and provenance
+        uses: narrrl/proton-rs/.github/actions/release-files@f6936ef67a779218de728ba3ee92800e4e53abf9
+        with:
+          directory: artifacts
+          name: proton-sift
+          version: ${{ github.ref_name }}
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -200,11 +205,26 @@ jobs:
             --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Proton Sift $version" --notes-file "$notes"
 
+  # Downloads the published release as a user would, checks every file against
+  # its checksum and attestation, and installs the .deb in a clean Ubuntu.
+  verify-release:
+    name: Check the published release
+    needs: publish
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - uses: narrrl/proton-rs/.github/actions/release-check@f6936ef67a779218de728ba3ee92800e4e53abf9
+        with:
+          tag: ${{ github.ref_name }}
+
   # Set the variable PUBLISH_AUR to true once AUR_SSH_PRIVATE_KEY is a secret.
   aur:
     name: AUR
     if: startsWith(github.ref, 'refs/tags/') && vars.PUBLISH_AUR == 'true'
-    needs: publish
+    needs: verify-release
     permissions:
       contents: write
     uses: ./.github/workflows/aur.yml
