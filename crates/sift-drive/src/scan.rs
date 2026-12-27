@@ -164,6 +164,7 @@ pub(crate) fn is_local(error: &ProtonError) -> bool {
             (400..500).contains(&api.http_status) && !matches!(api.http_status, 401 | 408 | 429)
         }
         ProtonError::Crypto(_)
+        | ProtonError::Integrity(_)
         | ProtonError::Serialization(_)
         | ProtonError::InvalidOperation(_) => true,
         ProtonError::Transport(_) | ProtonError::KeysLocked => false,
