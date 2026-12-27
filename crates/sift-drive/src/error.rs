@@ -53,6 +53,9 @@ impl From<ProtonError> for Error {
             ProtonError::Crypto(_) | ProtonError::InvalidOperation(_) => {
                 Self::Proton("Something in your Drive could not be read.".into())
             }
+            ProtonError::Integrity(_) => {
+                Self::Proton("A file is not what its author signed, so it was not opened.".into())
+            }
         }
     }
 }
