@@ -6,10 +6,11 @@ See what fills your Proton Drive, and clean it up. Sift reads the names, sizes a
 
 This is an unofficial app. It is not made or endorsed by Proton.
 
-> **Status:** early development, without a release so far. Try it on files you can spare first.
+> **Status:** early development. Sift only moves things to the trash unless you ask for more, but try it on files you can spare first.
 
-| ![The space map](images/screenshots/folder.png) | ![Big chunks](images/screenshots/chunks.png) |
+| ![Overview](images/screenshots/overview.png) | ![The space map](images/screenshots/folder.png) |
 |---|---|
+| ![Big chunks](images/screenshots/chunks.png) | ![Duplicates](images/screenshots/duplicates.png) |
 
 ## What it does
 
@@ -34,6 +35,36 @@ This is an unofficial app. It is not made or endorsed by Proton.
 - Lock, erase or sign out at any time, and nothing readable stays.
 
 [docs/PRIVACY.md](docs/PRIVACY.md) has the details and the limits.
+
+## Install
+
+Every [release](https://github.com/narrrl/proton-sift/releases/latest) has:
+
+| Platform | Download |
+|---|---|
+| Debian, Ubuntu | `proton-sift_<version>-1_amd64.deb` |
+| Fedora | `proton-sift-<version>-1.x86_64.rpm` |
+| Arch | `proton-sift-bin`, `proton-sift` or `proton-sift-git` from the AUR |
+| Windows | `proton-sift-<version>-x64.msi`, or the portable `…-x86_64-windows.zip`. Not signed, so Windows warns about it |
+| Android | `proton-sift-<version>-android.apk` |
+| iOS | `proton-sift-<version>-ios.ipa`, unsigned, for SideStore or AltStore |
+
+```sh
+sudo apt install ./proton-sift_*_amd64.deb     # Debian, Ubuntu
+sudo dnf install ./proton-sift-*.x86_64.rpm    # Fedora
+paru -S proton-sift-bin                        # Arch
+```
+
+On Android, [Obtainium](https://github.com/ImranR98/Obtainium) keeps the app up to date: choose **Add App** and enter `https://github.com/narrrl/proton-sift`.
+
+To check a download, put `SHA256SUMS` of the same release beside it:
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS
+gh attestation verify proton-sift_*_amd64.deb --repo narrrl/proton-sift
+```
+
+The [changelog](CHANGELOG.md) lists what each version changed.
 
 ## Try it without an account
 
@@ -63,6 +94,10 @@ Tests: `cargo test --workspace`. The tests in `e2e/` run the engine against a lo
 | `sift-drive` | Sign-in, scanning, the encrypted file, locking |
 | `sift-bridge` | The interface of the Android and iOS apps |
 | `sift-desktop` | The app for Linux and Windows |
+
+## Contributing
+
+Bug reports and pull requests are welcome. For a larger change, open an issue first. Run `cargo fmt --all`, `cargo clippy --workspace --all-targets` and `cargo test --workspace` before a pull request. Keep account data and the names of your files out of reports and screenshots. Report a vulnerability [privately](SECURITY.md).
 
 ## License
 
