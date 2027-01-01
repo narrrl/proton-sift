@@ -2,8 +2,11 @@
 
 ## Unreleased
 
+## 0.1.4
+
 - A file that is not what its author signed is no longer opened or compared. The signature is now checked first (proton-sdk 0.20).
 - Reading the details of photos, and of files to compare, uses all processor cores (proton-sdk 0.19.2).
+- Linux: another program can no longer use up the memory of Sift over the session bus (zbus 5.19.3).
 
 ## 0.1.3
 
